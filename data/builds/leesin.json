@@ -1,6 +1,6 @@
 {
  "slug": "leesin",
- "fetched_at": "2026-10-21",
+ "fetched_at": "2026-10-22",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/leesin/build",
  "patch": "16.21",
  "starter_items": [
@@ -44,9 +44,9 @@
    "黑色切割者"
   ],
   [
-   "振奋盔甲",
-   "玛莫提乌斯之噬",
-   "焚天"
+   "星蚀",
+   "黑色切割者",
+   "死亡之舞"
   ]
  ],
  "skill_orders": [
@@ -69,19 +69,19 @@
   ],
   [
    "Q",
-   "W",
    "E",
+   "W",
    "Q",
    "Q",
    "R",
    "Q",
    "E",
    "Q",
-   "W",
+   "E",
    "R",
    "E",
    "E",
-   "E",
+   "W",
    "W"
   ],
   [
@@ -92,13 +92,13 @@
    "Q",
    "R",
    "Q",
-   "E",
+   "W",
    "Q",
-   "E",
    "E",
    "R",
    "E",
-   "W",
+   "E",
+   "E",
    "W"
   ]
  ],

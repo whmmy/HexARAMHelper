@@ -736,6 +736,24 @@ class RulesEngine:
                         and self.kb.item_available(name, game_map)
                         and not _is_fullstat_item(self.kb, name)):
                     scored[name] = (3.0, "敌方治疗多，重伤压制")
+        # 1.5 短板件内按路线同向定序（远古巫灵案 2026-10-22：满装 AP
+        # 法师遇 物伤×3，补护甲的正解是中娅沙漏（甲+法强 bias=ap），
+        # 而非骑士之誓/钢铁烈阳之匣等 bias=tank 纯坦件——短板件同分
+        # 3.0，兜底名字序恰好把中娅挤出局，整轮推荐全是坦辅件。用
+        # item_path_bias 既有事实排序，不新增语义名单；current_path
+        # 为空退化为原行为。异向件压到 2.3（OP.GG 池 2.4~2.7 之下）：
+        # 同向短板买掉后不再刷异向坦甲，主推回落路线内 OP.GG 件。
+        # 反向同样成立：坦克魔抗优先时 振奋/自然之力(tank) 排在
+        # 女妖面纱(ap) 前）
+        if current_path:
+            for name, (s, r) in list(scored.items()):
+                if s < 3.0:
+                    continue
+                fit = self.kb.item_path_bias(name)
+                if fit == current_path:
+                    scored[name] = (s + 0.4, r)
+                elif fit and fit != current_path:
+                    scored[name] = (s - 0.7, r)
         # 2. OP.GG 高频/路线内传说件（换装也可以是同级更优输出件）；
         #    分值封顶 2.7 < 短板件 3.0——替换的第一动机是补威胁短板
         opgg_pool = self.kb.core_item_pool(hero)

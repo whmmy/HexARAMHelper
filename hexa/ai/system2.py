@@ -258,6 +258,27 @@ def validate_and_clean(data: dict, kb, hero: str) -> dict:
 
     builds = []
     seen_keys = set()
+    # 前三件锚 OP.GG 门（狂厄蔷薇案 2026-10-23）：原则4"方案核心三件
+    # 以 OP.GG 为准"是事实边界，不是判断——本局模型给 Briar 把 兰顿之兆
+    # 塞进 AD 方案第 2 件（OP.GG 五套组合零兰顿），防幻觉校验只查名字
+    # 真伪拦不住（全是真名）。门只对"锚定路径"生效：该英雄 OP.GG 组合
+    # 按 bias 投票出的路径（与 rule_context 同法），其上方案前三件必须
+    # 全在对应组合并集，越界整条丢弃，全弃 → LLMError → rule_context
+    # 兜底。模型自创的备选流派线（AD 英雄的 AP 线等，OP.GG 本就没有）
+    # 不设门——那是原则2"局内留切换空间"的判断空间，杀了它 AD 英雄
+    # 海克斯偏 AP 时就无池可切（测试两方案切池回归实锤过）。库无
+    # OP.GG 数据的英雄同样不设门。
+    anchor_paths = {}
+    for combo in (kb.build_for(hero) or {}).get("core_builds") or []:
+        votes = {}
+        for n in combo:
+            bias = kb.item_path_bias(n)
+            if bias:
+                votes[bias] = votes.get(bias, 0) + 1
+        if votes:
+            anchor_paths.setdefault(max(votes, key=votes.get),
+                                    set()).update(
+                                        n for n in combo if kb.valid_item(n))
     for b in (data.get("builds") or [])[:4]:
         if not isinstance(b, dict):
             continue
@@ -271,6 +292,9 @@ def validate_and_clean(data: dict, kb, hero: str) -> dict:
                 items.append(n)
         if len(items) < 3:
             continue  # 流派方案至少要成线（核心+后续），碎件组不收
+        anchor_pool = anchor_paths.get(path)
+        if anchor_pool and not all(n in anchor_pool for n in items[:3]):
+            continue  # 锚定路径的核心三件必须锚 OP.GG：越界方案整条丢弃
         key = (path, tuple(items))
         if key in seen_keys:
             continue
@@ -279,7 +303,7 @@ def validate_and_clean(data: dict, kb, hero: str) -> dict:
                        "path": path, "items": items[:8],
                        "note": str(b.get("note") or "")[:24]})
     if not builds:
-        raise LLMError("builds 无有效方案")
+        raise LLMError("builds 无有效方案（真名/成线/前三件锚 OP.GG 均未过）")
     skill_order = str(data.get("skill_order") or "")[:16]
 
     links = []

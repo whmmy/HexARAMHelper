@@ -658,12 +658,19 @@ class AIDecisionEngine(DecisionEngine):
     # ── 查询 ──────────────────────────────────────────────────────
 
     def skill_order(self, hero):
+        # 加点是 OP.GG 静态事实，数据优先（狂厄蔷薇案 2026-10-23：
+        # prompt 已直出"主W副Q"，模型仍输出"主E副W"且被优先采信——
+        # overlay 文案本就承诺"加点顺序（OP.GG 静态顺序）"。库缺该
+        # 英雄数据时才退模型输出兜底）
+        static = self.delegate.skill_order(hero)
+        if static:
+            return static
         ctx = self.cache.get()
         if ctx and ctx.source == "ai":
             text = ctx.skill_order_text()
             if text:
                 return text
-        return self.delegate.skill_order(hero)
+        return static
 
     def stats(self):
         u1 = getattr(self.client_s1, "usage", None)

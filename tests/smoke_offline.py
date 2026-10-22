@@ -2071,7 +2071,7 @@ def test_ai_engine():
                           {"combo": ["红水晶"], "when": "防守"}],
         "builds": [{"name": "爆杀流", "path": "ad", "items": pool[:4],
                     "note": "主线"}],
-        "skill_order": "主Q副E",
+        "skill_order": "主E副W",  # 狂厄蔷薇案：模型偏离 OP.GG 事实（剑魔真值 主Q副E）
         "component_rules": [{"item": "考尔菲德的战锤",
                              "upgrade_to": pool[0] if pool else "星蚀",
                              "hold_when": "钱不够先留"}],
@@ -2092,7 +2092,10 @@ def test_ai_engine():
     check("开局定调随 ctx 生成（briefing 字段贯通）",
           ctx and ctx.briefing == "敌方坦克偏多，优先破甲开局",
           str(ctx.briefing if ctx else None))
-    check("加点来自 ctx（顶层单值）", eng.skill_order(hero) == "主Q副E")
+    check("加点数据优先（模型输出不覆盖 OP.GG 事实）",
+          kb.skill_advice(hero)["priority"] == "主Q副E"
+          and eng.skill_order(hero) == "主Q副E",
+          f"ctx说 主E副W / 引擎回 {eng.skill_order(hero)}")
     check("规则模式无 ctx 时加点", RuleDecisionEngine(kb, rules)
           .skill_order(hero) == "主Q副E")
     check("方案池查询（pool_for 首方案序）",
@@ -2130,19 +2133,21 @@ def test_ai_engine():
                           {"combo": ["红水晶"], "when": "防守"}],
         "builds": [
             {"name": "杂项流", "path": "ad",
-             "items": ["属性加成", "长剑", "焚天", "星蚀"], "note": "x"},
+             "items": ["属性加成", "锯齿短匕", "焚天", "星蚀"], "note": "x"},
             {"name": "碎件流", "path": "ad", "items": ["长剑"], "note": "x"},
             {"name": "坏path流", "path": "apx",
              "items": ["长剑", "焚天", "星蚀"], "note": "x"},
             {"name": "幻觉流", "path": "ad",
              "items": ["不存在的装备", "长剑", "焚天"], "note": "x"},
+            {"name": "越界锚流", "path": "ad",
+             "items": ["长剑", "焚天", "星蚀"], "note": "x"},
         ],
         "skill_order": "主Q副E",
         "augment_item_links": []}, kb, hero)
     got_b = bad_builds["builds"]
-    check("builds 校验：杂项守卫/碎件剔除/坏path剔除/幻觉名过滤",
+    check("builds 校验：杂项守卫/碎件剔除/坏path剔除/幻觉名过滤/越界锚剔除",
           len(got_b) == 1 and got_b[0]["name"] == "杂项流"
-          and got_b[0]["items"] == ["长剑", "焚天", "星蚀"], str(got_b))
+          and got_b[0]["items"] == ["锯齿短匕", "焚天", "星蚀"], str(got_b))
     # ---- System1 出门装精修（异步回调） ----
     threat = ThreatProfile(ap_count=2)
     base = eng.opening_candidates(top[0], threat, serial=1)
@@ -3751,6 +3756,106 @@ def test_swap_mode():
           and ai_c[0].reason == "AI 认为这件更稳"
           and "幻觉" not in session.suggestion.render(),
           str([(c.buy, c.reason) for c in ai_c]))
+
+
+# ── 6d. 替换池路线同向定序（远古巫灵案 2026-10-22） ──────────────
+
+def test_swap_path_bias():
+    print("\n[6d] 替换池路线同向定序（远古巫灵案）")
+    # 真机案：满装 AP 法师（远古巫灵）遇 物伤×3 → 护甲优先。修复前
+    # 短板件同分 3.0 按名字序兜底，骑士之誓/钢铁烈阳之匣/荆棘之甲
+    # （bias=tank）霸榜整轮推荐，中娅沙漏（甲+法强 bias=ap）被挤出。
+    xerath_ap = ["灭世者的死亡之帽", "视界专注", "瑞莱的冰晶节杖",
+                 "卢登的回声", "残疫", "明朗之靴"]
+    tp_ad = ThreatProfile(ad_count=3)
+    swaps = rules.replacement_candidates(xerath_ap, 572, "ap", tp_ad,
+                                         hero="远古巫灵", game_map="12")
+    check("远古巫灵案：AP 法师补护甲首选中娅沙漏",
+          bool(swaps) and swaps[0].buy == "中娅沙漏",
+          str([(s.sell, s.buy) for s in swaps]))
+    check("异向坦甲不再霸榜（至多 1 件陪跑）",
+          bool(swaps) and sum(1 for s in swaps
+                              if kb.item_path_bias(s.buy) == "tank") <= 1,
+          str([s.buy for s in swaps]))
+    # 买掉同向短板件后不再刷坦甲：中娅入格后主推回落 OP.GG 路线件
+    owned_zhonya = ["灭世者的死亡之帽", "视界专注", "瑞莱的冰晶节杖",
+                    "卢登的回声", "中娅沙漏", "明朗之靴"]
+    swaps2 = rules.replacement_candidates(owned_zhonya, 572, "ap", tp_ad,
+                                          hero="远古巫灵", game_map="12")
+    check("中娅入格后首选不再是异向坦甲",
+          bool(swaps2) and kb.item_path_bias(swaps2[0].buy) != "tank",
+          str([s.buy for s in swaps2]))
+    # 坦克对照：同威胁下坦线英雄补甲仍是纯坦件优先（法师案不误伤坦克）
+    tank_items = ["日炎圣盾", "心之钢", "无终恨意", "石像鬼石板甲",
+                  "巨人腰带", "水银之靴"]
+    tank_swaps = rules.replacement_candidates(tank_items, 572, "tank", tp_ad,
+                                              hero="殇之木乃伊", game_map="12")
+    check("坦克补甲仍坦件优先（行为不回退）",
+          bool(tank_swaps)
+          and kb.item_path_bias(tank_swaps[0].buy) == "tank",
+          str([s.buy for s in tank_swaps]))
+    # 魔抗对称案：法师遇法伤成型 → 女妖面纱（魔抗+法强）先于纯坦魔抗件
+    mr_swaps = rules.replacement_candidates(xerath_ap, 572, "ap",
+                                            ThreatProfile(ap_count=3),
+                                            hero="远古巫灵", game_map="12")
+    check("法师补魔抗首选女妖面纱",
+          bool(mr_swaps) and mr_swaps[0].buy == "女妖面纱",
+          str([s.buy for s in mr_swaps]))
+
+
+# ── 6e. 核心三件锚 OP.GG 门（狂厄蔷薇案 2026-10-23） ─────────────
+
+def test_build_anchor_gate():
+    print("\n[6e] 核心三件锚 OP.GG 门")
+    from hexa.ai import system2 as _s2
+    from hexa.ai.client import LLMError
+    hero = "狂厄蔷薇"
+    anchor = set(kb.core_item_pool(hero))
+    check("前置：Briar OP.GG 核心池有焚天线、无兰顿/心之钢",
+          "兰顿之兆" not in anchor and "心之钢" not in anchor
+          and {"焚天", "死亡之舞", "振奋盔甲"} <= anchor,
+          str(sorted(anchor))[:120])
+    base = {
+        "augment_affinity": [{"name": n, "bias": "ad", "note": "t"}
+                             for n in kb.top_augments(hero, 10)],
+        "opening_items": [{"combo": ["多兰之刃"], "when": "标准"},
+                          {"combo": ["多兰之戒"], "when": "AP"}],
+    }
+    bad_line = ["焚天", "兰顿之兆", "振奋盔甲", "水银之靴"]
+    good_line = ["焚天", "死亡之舞", "振奋盔甲", "水银之靴"]
+    try:
+        _s2.validate_and_clean({**base, "builds": [
+            {"name": "半肉", "path": "ad", "items": bad_line, "note": ""}]},
+            kb, hero)
+        gate_err = None
+    except LLMError as e:
+        gate_err = str(e)
+    check("越界核心线整条被弃（全弃→LLMError 走 rule_context 兜底）",
+          gate_err is not None and "builds" in gate_err, str(gate_err))
+    ctx = _s2.validate_and_clean({**base, "builds": [
+        {"name": "半肉", "path": "ad", "items": bad_line, "note": ""},
+        {"name": "OPGG主线", "path": "ad", "items": good_line, "note": ""}]},
+        kb, hero)
+    check("合规线保留、越界线剔除",
+          [b["name"] for b in ctx["builds"]] == ["OPGG主线"],
+          str([b["items"] for b in ctx["builds"]]))
+    check("备选流派线不设门（AD 英雄 AP 线保留，原则2 切换空间）",
+          [b["name"] for b in _s2.validate_and_clean({**base, "builds": [
+              {"name": "AP线", "path": "ap",
+               "items": ["黯炎火炬", "瑞莱的冰晶节杖", "灭世者的死亡之帽"],
+               "note": ""}]}, kb, hero)["builds"]] == ["AP线"],
+          "")
+    class _NoAnchorKB:
+        """代理：仅屏蔽 OP.GG 组合数据（build_for），模拟库无 builds 的英雄"""
+        def __init__(self, inner): self._i = inner
+        def __getattr__(self, a): return getattr(self._i, a)
+        def build_for(self, _h): return None
+    check("无 OP.GG 数据的英雄不设锚门（库缺时模型自出仍收）",
+          [b["name"] for b in _s2.validate_and_clean(
+              {**base, "builds": [{"name": "自出", "path": "ad",
+                                   "items": bad_line, "note": ""}]},
+              _NoAnchorKB(kb), hero)["builds"]] == ["自出"],
+          "")
 
 
 # ── 8. 军师提示 / 阵容缺口 / 攒钱决策（v4.5） ────────────────────
@@ -6911,6 +7016,7 @@ if __name__ == "__main__":
     test_live_facts_context()
     test_detect_and_layout()
     test_ai_engine()
+    test_build_anchor_gate()
     test_ai_build_pool()
     test_ctx_early_dispatch()
     test_ai_inflight()
@@ -6927,6 +7033,7 @@ if __name__ == "__main__":
     test_swap_refine_guard_and_serial_reuse()
     test_review_ledger()
     test_swap_mode()
+    test_swap_path_bias()
     test_coach_save_gap()
     test_build_progress()
     test_review_fixes()
