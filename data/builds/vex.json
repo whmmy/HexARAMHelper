@@ -1,6 +1,6 @@
 {
  "slug": "vex",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/vex/build",
  "patch": "16.21",
  "starter_items": [
@@ -38,12 +38,12 @@
   ],
   [
    "卢登的回声",
-   "风暴狂涌",
+   "影焰",
    "中娅沙漏"
   ],
   [
    "卢登的回声",
-   "影焰",
+   "风暴狂涌",
    "中娅沙漏"
   ]
  ],

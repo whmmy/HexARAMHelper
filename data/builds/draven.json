@@ -1,6 +1,6 @@
 {
  "slug": "draven",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/draven/build",
  "patch": "16.21",
  "starter_items": [
@@ -87,19 +87,19 @@
   ],
   [
    "Q",
-   "E",
    "W",
+   "E",
    "Q",
    "Q",
    "R",
    "Q",
    "W",
    "Q",
-   "W",
+   "E",
    "R",
    "W",
    "W",
-   "E",
+   "W",
    "E"
   ]
  ],

@@ -386,12 +386,13 @@ def test_rules():
               for c in cands3), str([c.name for c in cands3][:5]))
 
     # v4.3 核心线优先（用户验收 20260927：先出自己流派的核心三件套，
-    # 敌方阵容是后续调整）。16.21 重抓后小丑 OP.GG 核心组合全线 AP，
-    # ad 组合消失（同 bias 票全 0）→ ad 请求按设计回退 OP.GG 首组——
+    # 敌方阵容是后续调整）。16.21 1028 重抓后小丑 AD 组合（收集者线）
+    # 重新进 OP.GG 池 → ad 请求 bias 投票选回 AD 核心线，回退路径由
+    # 该数据态覆盖过（此前 ad 组合消失时曾正确回退 OP.GG 首组）——
     # 与剑魔 20260929 重抓案同型：断言跟随数据，投票机制不变。
     seq = rules.build_sequence([], "ad", ThreatProfile(), hero="恶魔小丑")
-    check("小丑16.21无ad线回退OP.GG首组",
-          [c.name for c in seq] == ["黯炎火炬", "兰德里的折磨", "影焰"]
+    check("小丑16.21 ad线回投AD核心组",
+          [c.name for c in seq] == ["收集者", "电震涡流剑", "无尽之刃"]
           and all("核心装" in c.reason for c in seq),
           str([(c.name, c.reason) for c in seq]))
     seq_ap = rules.build_sequence([], "ap", ThreatProfile(), hero="恶魔小丑")

@@ -1,6 +1,6 @@
 {
  "slug": "pyke",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/pyke/build",
  "patch": "16.21",
  "starter_items": [
@@ -72,8 +72,8 @@
   ],
   [
    "Q",
-   "W",
    "E",
+   "W",
    "Q",
    "Q",
    "R",
@@ -82,26 +82,26 @@
    "Q",
    "E",
    "R",
+   "E",
+   "E",
    "W",
-   "E",
-   "E",
    "W"
   ],
   [
    "Q",
-   "E",
    "W",
+   "E",
    "Q",
    "Q",
    "R",
    "Q",
-   "E",
+   "W",
    "Q",
    "E",
    "R",
    "E",
    "E",
-   "W",
+   "E",
    "W"
   ]
  ],

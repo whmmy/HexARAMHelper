@@ -1,6 +1,6 @@
 {
  "slug": "lissandra",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/lissandra/build",
  "patch": "16.21",
  "starter_items": [
@@ -32,19 +32,19 @@
    "中娅沙漏"
   ],
   [
-   "残疫",
-   "中娅沙漏",
-   "兰德里的折磨"
-  ],
-  [
    "卢登的回声",
    "中娅沙漏",
    "影焰"
   ],
   [
-   "卢登的回声",
+   "残疫",
    "中娅沙漏",
-   "风暴狂涌"
+   "兰德里的折磨"
+  ],
+  [
+   "残疫",
+   "兰德里的折磨",
+   "中娅沙漏"
   ]
  ],
  "skill_orders": [

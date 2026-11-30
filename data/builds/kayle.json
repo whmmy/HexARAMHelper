@@ -1,6 +1,6 @@
 {
  "slug": "kayle",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/kayle/build",
  "patch": "16.21",
  "starter_items": [
@@ -41,12 +41,12 @@
   [
    "纳什之牙",
    "黄昏与黎明",
-   "影焰"
+   "鬼索的狂暴之刃"
   ],
   [
    "纳什之牙",
    "鬼索的狂暴之刃",
-   "智慧末刃"
+   "黄昏与黎明"
   ]
  ],
  "skill_orders": [
@@ -79,15 +79,15 @@
    "E",
    "Q",
    "R",
-   "W",
    "Q",
+   "W",
    "Q",
    "W"
   ],
   [
    "Q",
-   "E",
    "W",
+   "E",
    "E",
    "E",
    "R",
@@ -96,9 +96,9 @@
    "E",
    "Q",
    "R",
-   "Q",
-   "Q",
    "W",
+   "Q",
+   "Q",
    "W"
   ]
  ],

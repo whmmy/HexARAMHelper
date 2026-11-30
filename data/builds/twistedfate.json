@@ -1,6 +1,6 @@
 {
  "slug": "twistedfate",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/twistedfate/build",
  "patch": "16.21",
  "starter_items": [
@@ -37,14 +37,14 @@
    "影焰"
   ],
   [
-   "时光之杖",
-   "巫妖之祸",
-   "疾射火炮"
+   "卢登的回声",
+   "风暴狂涌",
+   "影焰"
   ],
   [
    "时光之杖",
-   "疾射火炮",
-   "巫妖之祸"
+   "巫妖之祸",
+   "疾射火炮"
   ]
  ],
  "skill_orders": [
@@ -67,8 +67,8 @@
   ],
   [
    "Q",
-   "W",
    "E",
+   "W",
    "Q",
    "Q",
    "R",
@@ -76,9 +76,9 @@
    "W",
    "Q",
    "W",
-   "W",
-   "W",
    "R",
+   "W",
+   "W",
    "E",
    "E"
   ],

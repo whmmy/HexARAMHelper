@@ -1,6 +1,6 @@
 {
  "slug": "akali",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/akali/build",
  "patch": "16.21",
  "starter_items": [
@@ -9,8 +9,9 @@
    "海克斯科技发电机"
   ],
   [
+   "红水晶",
    "复用型药水",
-   "海克斯科技发电机"
+   "晶体护腕"
   ]
  ],
  "boots": [
@@ -91,12 +92,12 @@
    "Q",
    "R",
    "Q",
-   "E",
+   "W",
    "Q",
    "E",
    "R",
    "E",
-   "W",
+   "E",
    "E",
    "W"
   ]

@@ -1,6 +1,6 @@
 {
  "slug": "xerath",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/xerath/build",
  "patch": "16.21",
  "starter_items": [
@@ -73,19 +73,19 @@
    "Q",
    "R",
    "Q",
-   "W",
+   "E",
    "Q",
    "W",
    "R",
-   "E",
+   "W",
    "W",
    "W",
    "E"
   ],
   [
    "Q",
-   "E",
    "W",
+   "E",
    "Q",
    "Q",
    "R",
@@ -94,9 +94,9 @@
    "Q",
    "W",
    "R",
-   "W",
-   "W",
    "E",
+   "W",
+   "W",
    "E"
   ]
  ],

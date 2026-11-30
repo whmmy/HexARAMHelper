@@ -1,6 +1,6 @@
 {
  "slug": "kaisa",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/kaisa/build",
  "patch": "16.21",
  "starter_items": [
@@ -43,9 +43,9 @@
    "纳什之牙"
   ],
   [
-   "海妖杀手",
-   "鬼索的狂暴之刃",
-   "破败王者之刃"
+   "卢登的回声",
+   "视界专注",
+   "灭世者的死亡之帽"
   ]
  ],
  "skill_orders": [
@@ -70,30 +70,30 @@
    "Q",
    "W",
    "E",
-   "W",
+   "Q",
    "W",
    "R",
    "W",
-   "Q",
    "W",
+   "W",
+   "Q",
+   "R",
+   "Q",
+   "Q",
    "E",
-   "R",
-   "Q",
-   "Q",
-   "Q",
    "E"
   ],
   [
    "Q",
    "W",
    "E",
-   "Q",
+   "W",
    "W",
    "R",
    "W",
-   "W",
-   "W",
    "Q",
+   "Q",
+   "W",
    "R",
    "Q",
    "Q",

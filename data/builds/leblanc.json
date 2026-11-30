@@ -1,6 +1,6 @@
 {
  "slug": "leblanc",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/leblanc/build",
  "patch": "16.21",
  "starter_items": [
@@ -17,7 +17,7 @@
    "法师之靴"
   ],
   [
-   "明朗之靴"
+   "水银之靴"
   ]
  ],
  "core_builds": [
@@ -43,7 +43,7 @@
   ],
   [
    "卢登的回声",
-   "风暴狂涌",
+   "影焰",
    "虚空之杖"
   ]
  ],
@@ -69,10 +69,10 @@
    "Q",
    "W",
    "E",
-   "W",
+   "Q",
    "W",
    "R",
-   "Q",
+   "W",
    "W",
    "W",
    "Q",
@@ -84,13 +84,13 @@
   ],
   [
    "Q",
-   "W",
    "E",
-   "Q",
+   "W",
+   "W",
    "W",
    "R",
    "W",
-   "W",
+   "Q",
    "W",
    "Q",
    "R",

@@ -1,6 +1,6 @@
 {
  "slug": "diana",
- "fetched_at": "2026-10-22",
+ "fetched_at": "2026-10-28",
  "url_build": "https://op.gg/zh-cn/lol/modes/aram-mayhem/diana/build",
  "patch": "16.21",
  "starter_items": [
@@ -38,8 +38,8 @@
    "中娅沙漏"
   ],
   [
+   "海克斯科技火箭腰带",
    "风暴狂涌",
-   "中娅沙漏",
    "影焰"
   ],
   [
@@ -74,9 +74,9 @@
    "Q",
    "R",
    "Q",
-   "W",
-   "Q",
    "E",
+   "Q",
+   "W",
    "R",
    "W",
    "W",
