@@ -115,6 +115,17 @@ _config.BASE_DIR = _SMOKE_BASE
 _game_state.BASE_DIR = _SMOKE_BASE
 atexit.register(shutil.rmtree, _SMOKE_BASE, ignore_errors=True)
 
+# 套路数据隔离基线（套路接入案 20261130）：开发机可能带着真实
+# data/cache/strategies/ 缓存（官方目录描述/联动备注），而 T2 起官方描述
+# 回退、T3 起《套路参考》块都读这份缓存——若不隔离，凡走 _fmt_augments/
+# 《套路参考》的既有测试结果将取决于「本机有没有缓存」，冒烟失去可复现
+# 性。这里建一个空临时目录作为全部既有测试的默认套路数据目录：runner
+# 第一行 set_dir 切入；需要套路 fixture 的测试自行 set_dir 注入自己的
+# 临时目录，finally 切回本基线（不是 reset()——那会回到真实缓存目录，
+# 重新引入机器差异）。目录本体内不放任何 fixture 文件。
+_SMOKE_STRAT_DIR = Path(tempfile.mkdtemp(prefix="hexaram_smoke_strat_base_"))
+atexit.register(shutil.rmtree, _SMOKE_STRAT_DIR, ignore_errors=True)
+
 PASS, FAIL = [], []
 
 
@@ -227,33 +238,58 @@ def test_kb():
     asset = _json_kb.loads(
         (root_kb / "hexa" / "knowledge" / "augment_names.json")
         .read_text(encoding="utf-8"))
-    check("白名单资产=榜单∪标签库并集（真实海克斯名不被榜单挤出）",
-          set(asset.get("names", [])) == union
+    check("白名单资产⊇榜单∪标签库并集（T2 增套路源后只增不删：真实海克斯名不被挤出）",
+          set(asset.get("names", [])) >= union
           and asset.get("count") == len(asset.get("names", [])),
           f"asset={len(asset.get('names', []))} union={len(union)}")
-    # 兜底装载路径（CSV 缺席 → augment_names.json 兜底）：差集名全部
-    # 进入校验集——只有标签库收录的新海克斯不再被 valid_augment 拒真
+    # 严格等式（套路接入案 20261130 收紧回等式断言）：运行时白名单 =
+    # (CSV ∪ 标签库) ∪ 资产文件名单，而资产名单 ⊇ CSV ∪ 标签库（上一
+    # 断言），故运行时白名单恰好等于资产文件名单 = 并集 ∪ 套路源启用名
+    # （hextechs.json status==enabled 且非 GoH_ 占位名，占位名案同口径）。
+    # 套路源缓存缺席（本机未跑 fetch_strategies）时此等式无事实可对，
+    # 按通过处理并注明跳过——资产本身不依赖套路源存在。
+    ht_path = root_kb / "data" / "cache" / "strategies" / "hextechs.json"
+    if ht_path.exists():
+        ht = _json_kb.loads(ht_path.read_text(encoding="utf-8")).get(
+            "hextechs") or {}
+        enabled = {n for n, e in ht.items()
+                   if isinstance(e, dict) and e.get("status") == "enabled"
+                   and not n.startswith("GoH_")}
+        check("白名单资产==并集∪套路启用名（严格等式，套路接入案 20261130）",
+              set(asset.get("names", [])) == union | enabled,
+              f"asset独有={sorted(set(asset.get('names', [])) - (union | enabled))[:5]} "
+              f"等式右侧独有={sorted((union | enabled) - set(asset.get('names', [])))[:5]}")
+    else:
+        check("白名单资产==并集∪套路启用名（严格等式，套路接入案 20261130）",
+              True, "无套路源缓存，跳过")
+    # 兜底装载路径（CSV 缺席 → augment_names.json 兜底）：运行时白名单
+    # = 标签库 ∪ 资产文件名单，两环都 ⊆ 资产名单（等式成立的原因见上），
+    # 故用严格等式咬死装载端——上一轮曾放松成 ⊇ 超集，装载端漏并集照样
+    # 绿（超集断言失去「只改资产不落装载端时默认路径即红」的拦截力）
     nocsv_dir = Path(_tmpmod.mkdtemp(prefix="hexaram_smoke_nocsv_"))
     atexit.register(shutil.rmtree, nocsv_dir, ignore_errors=True)
     kb_nocsv = KnowledgeBase(data_dir=nocsv_dir)
     diff_sample = ["虚空冲刺", "升级：雪球", "魄罗之王的弹跳", "坚若磐石",
                    "坚韧"]
-    check("兜底装载吃进并集全集（差集样例全过 valid_augment）",
-          kb_nocsv.augment_names == union
+    check("兜底装载==资产名单（严格等式）且差集样例全过 valid_augment",
+          kb_nocsv.augment_names == set(asset.get("names", []))
           and all(kb_nocsv.valid_augment(n) for n in union),
-          f"nocsv={len(kb_nocsv.augment_names)} union={len(union)}")
+          f"nocsv={len(kb_nocsv.augment_names)} "
+          f"asset={len(asset.get('names', []))}")
     check("差集样例逐名 valid（虚空冲刺/升级：雪球/魄罗之王的弹跳/"
           "坚若磐石/坚韧）",
           all(kb_nocsv.valid_augment(n) for n in diff_sample),
           str([n for n in diff_sample if not kb_nocsv.valid_augment(n)]))
-    # 默认装载路径（CSV 在场 = app 唯一运行形态）同样吃进并集全集——
-    # kb 装载端生效点（_load_augment_tags 尾部并入标签库键）由此咬住：
-    # 只改资产不落装载端时，本断言在默认路径下即红（H1 返工案 20261020，
-    # 曾因只有兜底路径断言而 839 全绿漏网）
-    check("默认装载（CSV 在场）=并集全集（差集样例全过 valid_augment）",
-          kb.augment_names == union
+    # 默认装载路径（CSV 在场 = app 唯一运行形态）同样严格等于资产名单——
+    # kb 装载端生效点（_load_augment_tags 尾部并入标签库键 + T2 套路源
+    # 产物并集）由此咬死：只改资产不落装载端时，本断言即红（H1 返工案
+    # 20261020，曾因只有兜底路径断言而 839 全绿漏网；套路接入案
+    # 20261130 收回被放松的超集断言，理由同上）
+    check("默认装载（CSV 在场）==资产名单（严格等式）且差集样例全过 valid_augment",
+          kb.augment_names == set(asset.get("names", []))
           and all(kb.valid_augment(n) for n in diff_sample),
-          f"default={len(kb.augment_names)} union={len(union)} "
+          f"default={len(kb.augment_names)} "
+          f"asset={len(asset.get('names', []))} "
           f"diff_fail={[n for n in diff_sample if not kb.valid_augment(n)]}")
     check("校验边界不放宽：陌生名拒绝/占位符不入集（默认与兜底双路径）",
           not kb_nocsv.valid_augment("不存在的海克斯XYZ")
@@ -2203,6 +2239,10 @@ def test_ai_engine():
             got_ranks = r0[-1]
             break
         time.sleep(0.02)
+    # 评级回包新口径是 {"ranks","fit"} dict（套路接入案 20261130），断言
+    # 前取 ranks；旧口径 list 原样透传（防串局窗口内两类回包并存）
+    got_ranks = (got_ranks.get("ranks")
+                 if isinstance(got_ranks, dict) else got_ranks)
     check("评级 AI 精修回调", got_ranks is not None and got_ranks[0]["grade"] == "S",
           str(got_ranks[:1] if got_ranks else None))
 
@@ -2217,8 +2257,13 @@ def test_ai_engine():
     check("评级描述自举在途标记", isinstance(ret, tuple) and ret[1] is True,
           str(ret[1] if isinstance(ret, tuple) else ret))
     deadline = time.time() + 5
+
+    def _ranks_of(p):
+        return (p.get("ranks") if isinstance(p, dict) else p) or []
+
     while time.time() < deadline and not any(
-            k == "augment_ranks" and p and p[0]["grade"] == "A"
+            k == "augment_ranks" and _ranks_of(p)
+            and _ranks_of(p)[0]["grade"] == "A"
             for k, p, _s in results):
         time.sleep(0.02)
     check("评级 prompt 带卡面原文描述", "返还另一个随机技能" in c1.calls[-1],
@@ -5523,20 +5568,32 @@ def test_ui_design_system():
           'round_no=a.get("round_id")' in ov_src and "round_no=rid," in mw_src
           and "rid + 1" not in ov_src and "rid + 1" not in mw_src
           and 'round_id") + 1' not in ov_src)
-    check("主窗卡片叠挂滚动画布（create_window/滚轮祖籍过滤/校准前顶画布高/"
-          "账本卡仍挂画布内 main）",
+    check("主窗页面化工作台仍挂滚动画布（create_window/滚轮祖籍过滤/校准前顶画布高）",
           "create_window" in mw_src and "<MouseWheel>" in mw_src
           and "self.canvas.config(height=main.winfo_reqheight())" in mw_src
-          and 'self._card(main, "上局账本"' in mw_src)
+          and 'self.pages = {key: tk.Frame(main' in mw_src)
 
     # 11) 20261021 双栏仪表盘案 + 浮窗美化案：新架构契约守卫
     #     （源级断言，无 Tk 窗口；行为级已真机出图验证）
     th_src = srcs["theme.py"]
-    check("主窗双栏仪表盘：两列 grid 等宽（uniform）+ 满宽行（阵容/上局账本）",
-          "grid_columnconfigure(0, weight=1, uniform=" in mw_src
+    check("主窗三页导航 + 本局双栏：页面键/两列 uniform/复盘独立页",
+          '("game", "本局"), ("review", "复盘")' in mw_src
+          and '("data", "数据")' in mw_src
+          and "grid_columnconfigure(0, weight=1, uniform=" in mw_src
           and "grid_columnconfigure(1, weight=1, uniform=" in mw_src
-          and 'self._card(main, "上局账本"' in mw_src
+          and 'self._card(review, "上局账本"' in mw_src
           and "col_l" in mw_src and "col_r" in mw_src)
+    check("主窗日志可折叠 + 评级卡复用统一 fit 渲染",
+          "def _toggle_log(" in mw_src and "self.log_outer.pack_forget()" in mw_src
+          and "format_fit_line(fit)" in mw_src and "self.ranks_fit" in mw_src)
+    check("overlay 行动优先：建议 → 海克斯时刻 → 军师语境",
+          ov_src.index("self._suggest =") < ov_src.index("self._mid =")
+          < ov_src.index("self._coach,"))
+    st_src = srcs["settings_window.py"]
+    check("设置窗分页 + UI 队列线程边界 + 可选套路缓存状态",
+          "ttk.Notebook" in st_src and "ui_queue.put(done)" in st_src
+          and "cache/strategies/index.json" in st_src
+          and "未配置" in st_src)
     check("主窗换行按**列宽**算（wraplength 随容器宽，不随窗口宽）",
           "def _wrap_in(" in mw_src and "def _resize_group(" in mw_src
           and "self._wrap_groups" in mw_src
@@ -5762,6 +5819,13 @@ def test_stability_batch():
                         know_dir=_SMOKE_BASE / "kb_corrupt_k")
     check("kb 损坏 champions/pinyin 降级不崩启动",
           kb3.cn_to_en == {} and kb3.en_to_cn == {})
+    kk3 = _SMOKE_BASE / "kb_corrupt_profile_k"
+    kk3.mkdir(parents=True, exist_ok=True)
+    (kk3 / "champ_damage_profile.json").write_text("{bad", encoding="utf-8")
+    (kk3 / "augment_names.json").write_text("[bad", encoding="utf-8")
+    kb4 = KnowledgeBase(data_dir=kdd, know_dir=kk3)
+    check("kb 损坏画像/白名单 JSON 安全降级不崩启动",
+          kb4.champ_profile == {} and kb4.augment_names == set())
 
     # 7) OCR 初始化失败可重试（原 available=False 永不恢复回归）
     from hexa.core.ocr_engine import OcrEngine
@@ -6020,8 +6084,8 @@ def test_upgrade_augment_link():
     # （20261013）的 OCR 原文，数据直出喂给模型，先出哪件归模型判断。
     from hexa.ai import engine as _eng
     from hexa.ai import system1 as _s1x
-    check("快照带描述段（OCR 原文直出）",
-          "已选海克斯描述（卡面OCR原文）" in _s1x._fmt_snapshot(
+    check("快照带描述段（共识优先/官方回退直出）",
+          "已选海克斯描述（卡面 OCR 共识优先，无则官方描述）" in _s1x._fmt_snapshot(
               ["多兰之刃"], 500, "ad", "物伤×3", [upgrade_name], enemy=[],
               augment_descs={upgrade_name: "持有无尽之刃时，暴击造成随机"
                              "额外暴击伤害"})
@@ -6086,7 +6150,7 @@ def test_upgrade_augment_link():
             time.sleep(0.02)   # 等升级后事件精修进 FakeClient
         check("升级海克斯入账后快照带描述原文",
               len(fc5.calls) >= 3
-              and "已选海克斯描述（卡面OCR原文）" in fc5.calls[2]
+              and "已选海克斯描述（卡面 OCR 共识优先，无则官方描述）" in fc5.calls[2]
               and "金身效果翻倍（测试原文）" in fc5.calls[2],
               fc5.calls[2][-120:] if len(fc5.calls) >= 3 else "缺第三次调用")
     finally:
@@ -6399,7 +6463,7 @@ def test_review_panel():
     # 摘要 + format_ledger 采纳对账同卡渲染）
     check("主窗口『上局账本』卡走 _card/card_frame 体系（不另立样式）",
           '"上局账本"' in mw_src and "self.card_review" in mw_src
-          and 'self._card(main, "上局账本"' in mw_src)
+          and 'self._card(review, "上局账本"' in mw_src)
     rv_seg = mw_src[mw_src.index("def _render_review"):]
     check("主窗口渲染链：review 四函数接入 + strip_emoji 渲染边界",
           "latest_review_path(" in rv_seg and "load_review(" in rv_seg
@@ -7005,7 +7069,1071 @@ def test_n1_tier_probe():
           "card_tier_from_crop" in app_src.split("def _open_settings")[0])
 
 
+def test_strategies_decrypt_kat():
+    """套路数据层（T1 20261130）：hero-payloads 为 OpenSSL 口令格式
+    （Salted__ + EVP_BytesToKey(MD5 单次迭代) 派生 key/iv + AES-256-CBC/
+    PKCS7，即 CryptoJS.AES.decrypt(密文, 口令字符串) 的默认行为）。
+    已知答案向量锁算法兼容性：换实现/换库时向量不过即报警。"""
+    print("\n[23] 套路数据层：payload 解密 KAT")
+    import importlib.util
+    import json as _json
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "fetch_strategies", root / "scripts" / "fetch_strategies.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    kat_cipher = ("U2FsdGVkX1/gBDXw8Sje9nYPSsugUMF1LqXZaVmuaTr59TQgzhob4EEsvxo"
+                  "LB7WQrAJy3uRE4ch/cEx+wTd5HMYArclVlTOsVpaQc1HaJ44=")
+    pt = mod.decrypt_payload(kat_cipher, "hexa-kat-passphrase")
+    check("解密 KAT：CryptoJS 兼容向量解出明文",
+          _json.loads(pt.decode("utf-8"))
+          == {"probe": "hexaramhelper cryptojs-compat vector", "n": [1, 2, 3]},
+          pt[:60].decode("utf-8", "replace"))
+    # 口令错 → PKCS7 干净抛错，且异常文本绝不回显口令（安全语义）
+    try:
+        mod.decrypt_payload(kat_cipher, "wrong-pass-绝不回显")
+        ok, msg = False, ""
+    except ValueError as e:
+        ok, msg = True, str(e)
+    check("解密失败路径：坏口令抛 ValueError 且异常文本不含口令",
+          ok and "wrong-pass" not in msg and "绝不回显" not in msg, msg[:80])
+    try:
+        mod.decrypt_payload("bm90LXNhbHRlZA==", "x")    # 无 Salted__ 前缀
+        ok = False
+    except ValueError:
+        ok = True
+    check("解密失败路径：缺 Salted__ 前缀拒绝", ok)
+    k, iv = mod.evp_bytes_to_key(b"p", b"12345678")
+    check("EVP_BytesToKey：32B key + 16B iv", len(k) == 32 and len(iv) == 16)
+
+
+def test_strategies_normalize():
+    """套路数据层（T1）：payload 归一化纯变换（合成样本，不联网）——
+    名字链 customName||title||name、未知海克斯 id 进 dropped 统计、
+    无海克斯模块的套路保留且 augment_groups==[]、** 去标记、id 转字符串、
+    analysis（广告门槛块）绝不出现在产物。"""
+    print("\n[24] 套路数据层：payload 归一化（合成样本）")
+    import importlib.util
+    import json as _json
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "fetch_strategies", root / "scripts" / "fetch_strategies.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    id2name = {1001: "海克斯甲", 1058: "海克斯乙"}   # 合成表：normalize 只查表不校验
+    payload = {
+        "hero_id": "157",
+        "balance_buffs": [{"type": "ability", "prop": "W"}],     # 契约外字段不用
+        "linkages": [
+            {"hextechIds": [1001, 888888], "rating": "S",
+             "remark": "Q可**触发**秘术冲拳"},
+            {"hextechIds": [777777], "rating": "A",
+             "remark": "全未知 id → 整条丢弃"},
+        ],
+        "strategies": [
+            {   # 全字段套路
+                "id": 333, "title": "装甲冲击亚索", "rating": "S",
+                "isPublicGameplay": False, "isOneImageFlow": False,
+                "heroTips": " Q可以**直接**触发装甲冲击。 ",
+                "hextechPatch": {"version": 1, "augments": [{"id": "3048"}]},
+                "content": {"modules": [
+                    {"type": "header",
+                     "data": {"summonerSpells": ["mark", "flash"],
+                              "skillOrder": "E > W > Q",
+                              "customName": "装甲冲击亚索"}},
+                    {"type": "equipment",
+                     "data": {"title": "推荐出装",
+                              "note": "出装note **加粗**尾随空格  ",
+                              "groups": [{"title": "推荐",
+                                          "items": [{"itemId": 3075}]}]}},
+                    {"type": "hextech_recommendation",
+                     "data": {"title": "海克斯推荐",
+                              "groups": [{"title": "必选", "items": [{"id": 1001}]},
+                                         {"title": "可选", "items": [{"id": 1058},
+                                                                      {"id": 999999}]}]}},
+                    {"type": "note", "data": {"content": "**静态**分析备注"}},
+                ]},
+            },
+            {   # 无海克斯模块 + 名字只有 title（无 customName）→ 保留
+                "id": 354, "title": "秘术冲拳", "rating": "A",
+                "content": {"modules": [
+                    {"type": "header", "data": {"skillOrder": "Q > E > W"}},
+                ]},
+            },
+            {   # 全空名字 → 整条丢弃
+                "id": 12, "title": "", "rating": "B",
+                "content": {"modules": []},
+            },
+            {   # 名字兜底链第三级：旧字段 name（customName 全空白）
+                "id": "public:1156:1151195", "title": "", "name": "默认流派",
+                "rating": "",
+                "content": {"modules": [
+                    {"type": "header", "data": {"customName": "  "}},
+                ]},
+            },
+        ],
+        # 广告门槛块：抓取侧绝不读取，产物必须不存在该键
+        "analysis": {"items": [{"id": "123430"}], "augments": [], "hasLowPick": True},
+    }
+    out = mod.normalize_payload(payload, id2name)
+    sts = out["strategies"]
+    check("归一化：无名套路整条丢弃（4 条进 3 条）", len(sts) == 3, str(len(sts)))
+    check("归一化：id 转字符串",
+          [s["id"] for s in sts] == ["333", "354", "public:1156:1151195"],
+          str([s["id"] for s in sts]))
+    check("归一化：名字链 customName||title||name",
+          [s["name"] for s in sts] == ["装甲冲击亚索", "秘术冲拳", "默认流派"],
+          str([s["name"] for s in sts]))
+    check("归一化：heroTips 去 ** 标记并 trim",
+          sts[0]["tips"] == "Q可以直接触发装甲冲击。", repr(sts[0]["tips"]))
+    check("归一化：分组解析 + 未知 id 从组内剔除（组保留）",
+          sts[0]["augment_groups"] == [{"title": "必选", "augments": ["海克斯甲"]},
+                                       {"title": "可选", "augments": ["海克斯乙"]}],
+          str(sts[0]["augment_groups"]))
+    check("归一化：无海克斯模块套路保留且 augment_groups==[]",
+          sts[1]["augment_groups"] == [] and sts[1]["augment_note"] == ""
+          and sts[1]["rating"] == "A", str(sts[1]))
+    check("归一化：notes 依模块序收 equipment.note 与 note.content 且去 **",
+          sts[0]["notes"] == ["出装note 加粗尾随空格", "静态分析备注"],
+          str(sts[0]["notes"]))
+    check("归一化：skill_order/summoner_spells 透传",
+          sts[0]["skill_order"] == "E > W > Q"
+          and sts[0]["summoner_spells"] == ["mark", "flash"], str(sts[0]))
+    check("归一化：缺省字段兜底空值",
+          sts[1]["tips"] == "" and sts[1]["summoner_spells"] == []
+          and sts[2]["rating"] == "", str(sts[2]))
+    check("归一化：linkages 单个可解析即保留、全未知整条丢弃",
+          out["linkages"] == [{"augments": ["海克斯甲"], "rating": "S",
+                               "remark": "Q可触发秘术冲拳"}], str(out["linkages"]))
+    check("归一化：dropped_augment_ids 去重升序（套路+联动两来源）",
+          out["dropped_augment_ids"] == [777777, 888888, 999999],
+          str(out["dropped_augment_ids"]))
+    check("归一化：analysis 广告门槛块绝不入产物",
+          "analysis" not in out
+          and set(out) == {"strategies", "linkages", "dropped_augment_ids"},
+          str(set(out)))
+    check("文本归一：html 去标签/br 换行/实体还原/合并空白（hextechs.json 用）",
+          mod.html_to_plain("<keyword>A</keyword><br>B&nbsp;C<br/> <b>x</b>")
+          == "A B C x",
+          repr(mod.html_to_plain("<keyword>A</keyword><br>B&nbsp;C<br/> <b>x</b>")))
+    check("文本归一：实体还原后的残留标签二次清洗",
+          mod.html_to_plain("&lt;b&gt;粗体&lt;/b&gt; 文本") == "粗体 文本",
+          repr(mod.html_to_plain("&lt;b&gt;粗体&lt;/b&gt; 文本")))
+    dropped = set()
+    check("ID 归一：非数字/坏值逐条跳过不击穿",
+          mod._resolve_ids([1001, "abc", None, True, "1058"], id2name, dropped)
+          == ["海克斯甲", "海克斯乙"] and dropped == set(),
+          str(dropped))
+    check("关联发布门：失败率 20% 放行、超过 20% 拦截",
+          mod.assoc_publish_ok(73, 14) and not mod.assoc_publish_ok(73, 15)
+          and mod.assoc_publish_ok(0, 0))
+    import tempfile as _tf
+    with _tf.TemporaryDirectory(prefix="smoke_strat_release_") as _td:
+        _p = Path(_td) / "x.json"
+        check("release 读取：缺文件/坏 JSON → 空串",
+              mod._stored_release(_p) == "")
+        _p.write_text("{bad", encoding="utf-8")
+        check("release 读取：坏 JSON → 空串", mod._stored_release(_p) == "")
+        _p.write_text(_json.dumps({"release": "r-ok"}), encoding="utf-8")
+        check("release 读取：正常产物 → release", mod._stored_release(_p) == "r-ok")
+
+
+def test_strategy_whitelist_generation():
+    """白名单生成：？？？ 占位名不回灌；套路缓存损坏时保留旧产物。"""
+    print("\n[24.5] 套路白名单生成：占位名与坏缓存保护")
+    import csv as _csv
+    import importlib.util
+    import json as _json
+    import tempfile
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "gen_champ_profile", root / "scripts" / "gen_champ_profile.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    with tempfile.TemporaryDirectory(prefix="smoke_strat_gen_") as td:
+        base = Path(td)
+        data, know = base / "data", base / "know"
+        data.mkdir()
+        know.mkdir()
+        with open(data / "hero_augments.csv", "w", encoding="utf-8-sig",
+                  newline="") as f:
+            w = _csv.writer(f)
+            w.writerow(["a", "b", "c", "d", "e", "augment"])
+            w.writerow(["1", "2", "3", "4", "5", "？？？"])
+            w.writerow(["1", "2", "3", "4", "5", "榜单真名"])
+        (know / "augments.json").write_text(
+            _json.dumps({"augments": {"标签真名": {}}}, ensure_ascii=False),
+            encoding="utf-8")
+        old = _json.dumps({"count": 1, "names": ["旧产物真名"]}, ensure_ascii=False)
+        (know / "augment_names.json").write_text(old, encoding="utf-8")
+        cache = data / "cache" / "strategies"
+        cache.mkdir(parents=True)
+        (cache / "hextechs.json").write_text("{bad", encoding="utf-8")
+        mod.DATA, mod.KNOW = data, know
+        mod.gen_augment_names()
+        check("白名单生成：套路缓存损坏保留旧产物",
+              (know / "augment_names.json").read_text(encoding="utf-8") == old)
+        (cache / "hextechs.json").write_text(_json.dumps({
+            "hextechs": {"套路真名": {"status": "enabled"},
+                         "GoH_Blank": {"status": "enabled"},
+                         "  GoH_Whitespace  ": {"status": "enabled"}}},
+            ensure_ascii=False), encoding="utf-8")
+        mod.gen_augment_names()
+        names = set(_json.loads(
+            (know / "augment_names.json").read_text(encoding="utf-8"))["names"])
+        check("白名单生成：？？？/GoH（含空白前缀）占位名不入集，三源真名并入",
+              "？？？" not in names and "GoH_Blank" not in names
+              and "GoH_Whitespace" not in names
+              and {"榜单真名", "标签真名", "套路真名"} <= names,
+              str(sorted(names)))
+
+
+def test_strategies_loader():
+    """套路数据层（T1）：只读加载器（临时目录造 index+英雄文件）——
+    for_hero 白名单过滤 + 过滤后空组剔除/未知英雄与缺目录安全空值/
+    enabled 名单剔除 GoH_ 占位名与 disabled；结束 finally 切回冒烟套路
+    基线目录（套路接入案 20261130，不再 reset 回真实缓存目录）。"""
+    print("\n[25] 套路数据层：只读加载器（临时目录）")
+    import json as _json
+    import tempfile
+
+    from hexa.knowledge import strategies as strat
+
+    good1, good2 = sorted(kb.augment_names)[:2]     # 库内真实白名单名
+    tmp = Path(tempfile.mkdtemp(prefix="smoke_strategies_"))
+    try:
+        (tmp / "index.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-test", "fetched_at": "2026-11-30",
+            "source": "hex.ldmoce.top/v4",
+            "heroes": {"疾风剑豪": 157, "幽灵英雄": 999}}, ensure_ascii=False),
+            encoding="utf-8")
+        (tmp / "157.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-test", "fetched_at": "2026-11-30",
+            "hero_id": 157, "hero_cn": "疾风剑豪",
+            "strategies": [{"id": "333", "name": "装甲冲击亚索", "rating": "S",
+                            "augment_groups": [
+                                {"title": "必选",
+                                 "augments": [good1, "绝不存在的假海克斯"]},
+                                {"title": "全假组", "augments": ["假名一", "假名二"]},
+                                {"title": "可用", "augments": [good2]}],
+                            "augment_note": "n", "tips": "t", "notes": ["x"],
+                            "skill_order": "E > W > Q",
+                            "summoner_spells": ["mark", "flash"]}],
+            "linkages": [{"augments": [good1, "假名"], "rating": "S",
+                          "remark": "r"}],
+            "dropped_augment_ids": []}, ensure_ascii=False),
+            encoding="utf-8")
+        (tmp / "hextechs.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-test", "fetched_at": "2026-11-30",
+            "hextechs": {"正选甲": {"id": 1001, "rarity": 2, "status": "enabled",
+                                    "tooltip": "t", "description_plain": "d",
+                                    "role_groups": [], "effect_groups": []},
+                         "GoH_PentakillAug_Generic_BlankName": {
+                             "id": 1099, "rarity": 1, "status": "enabled",
+                             "tooltip": "", "description_plain": "",
+                             "role_groups": [], "effect_groups": []},
+                         "禁用乙": {"id": 1002, "rarity": 0, "status": "disabled",
+                                    "tooltip": "", "description_plain": "",
+                                    "role_groups": [], "effect_groups": []}}},
+            ensure_ascii=False), encoding="utf-8")
+        (tmp / "associations.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-test", "fetched_at": "2026-11-30",
+            "hero_ratings": {"疾风剑豪": [
+                {"name": good2, "rating": "A", "remark": "尖端加快叠泪"},
+                {"name": "假名", "rating": "B", "remark": "r"}]}},
+            ensure_ascii=False), encoding="utf-8")
+
+        strat.set_dir(tmp)
+        check("加载器：available/release 读 index",
+              strat.available() and strat.release() == "r-test")
+        sts = strat.for_hero("疾风剑豪", kb)
+        g = sts[0]["augment_groups"] if sts else []
+        check("加载器：for_hero 白名单过滤 + 过滤后空组剔除",
+              len(sts) == 1
+              and g == [{"title": "必选", "augments": [good1]},
+                        {"title": "可用", "augments": [good2]}], str(g))
+        check("加载器：归一化形状保持（id 字符串/字段齐）",
+              sts and sts[0]["id"] == "333"
+              and sts[0]["summoner_spells"] == ["mark", "flash"]
+              and sts[0]["notes"] == ["x"], str(sts[:1]))
+        notes = strat.hero_augment_notes("疾风剑豪", kb)
+        check("加载器：联动备注 linkages 先 associations 后且均过白名单",
+              notes == [{"name": good1, "rating": "S", "remark": "r",
+                         "source": "linkage"},
+                        {"name": good2, "rating": "A", "remark": "尖端加快叠泪",
+                         "source": "association"}], str(notes))
+        check("加载器：augment_meta 查表/查空稳",
+              (strat.augment_meta("正选甲") or {}).get("id") == 1001
+              and strat.augment_meta("没有的名") is None)
+        hero_path = tmp / "157.json"
+        hero_doc = _json.loads(hero_path.read_text(encoding="utf-8"))
+        hero_doc["release"] = "r-old"
+        hero_path.write_text(_json.dumps(hero_doc, ensure_ascii=False), encoding="utf-8")
+        strat.clear_cache()
+        check("加载器：release 错位英雄文件拒消费，关联同版本仍可读",
+              strat.for_hero("疾风剑豪", kb) == []
+              and [e["source"] for e in strat.hero_augment_notes("疾风剑豪", kb)]
+              == ["association"])
+        hero_doc["release"] = "r-test"
+        hero_path.write_text(_json.dumps(hero_doc, ensure_ascii=False), encoding="utf-8")
+        strat.clear_cache()
+        check("加载器：clear_cache 保留目录且重读新产物",
+              strat._dir == tmp and len(strat.for_hero("疾风剑豪", kb)) == 1)
+        check("加载器：enabled 名单剔除 GoH_ 占位名与 disabled（占位名案）",
+              strat.enabled_augment_names() == ["正选甲"],
+              str(strat.enabled_augment_names()))
+        check("加载器：未知英雄 → 空（for/notes 双接口）",
+              strat.for_hero("从未听过", kb) == []
+              and strat.hero_augment_notes("从未听过", kb) == [])
+        check("加载器：index 有但英雄文件缺失 → []",
+              strat.for_hero("幽灵英雄", kb) == [])
+        strat.set_dir(tmp / "no_such_dir")
+        check("加载器：缺目录安全空值不抛",
+              not strat.available() and strat.release() == ""
+              and strat.for_hero("疾风剑豪", kb) == []
+              and strat.enabled_augment_names() == []
+              and strat.augment_meta("正选甲") is None)
+    finally:
+        # 套路接入案 20261130：切回冒烟套路基线目录而非 reset()——后者
+        # 会回到真实缓存目录，重新引入「本机有没有缓存」的机器差异
+        strat.set_dir(_SMOKE_STRAT_DIR)
+    strat.reset()      # reset() 语义本身仍要验证（恢复默认目录+清缓存）
+    check("加载器：reset 恢复默认目录并清缓存",
+          strat._dir == strat.DEFAULT_DIR)
+    strat.set_dir(_SMOKE_STRAT_DIR)      # 验证完立即切回基线，防真实缓存泄漏进后续测试
+
+
+def test_strategies_kb_official_desc_and_whitelist():
+    """套路数据层接入 kb（T2 20261130）：官方描述回退 + 白名单并集防回退 +
+    OCR 自匹配回归。①augment_desc_with_source 三级来源（ocr 共识 >
+    official description_plain→tooltip > 双空），augment_desc 语义不变；
+    ②重生成后的 augment_names.json ⊇ CSV ∪ 标签库（并集逻辑回退会删名，
+    此断言拦住）；③白名单全量名 OcrEngine.match_augment 自匹配回本体
+    （OCR 链防糊名；RapidOCR 懒加载，实例化廉价，直接用真引擎不另写复刻）。"""
+    print("\n[26] 套路数据层接入 kb：官方描述回退 + 白名单 + OCR 自匹配")
+    import csv as _csv
+    import json as _json
+    import tempfile
+
+    from hexa.core.ocr_engine import OcrEngine
+    from hexa.knowledge import strategies as strat
+
+    root = Path(__file__).resolve().parent.parent
+    only_official = "套路源官方海克斯甲"      # 不在 OCR 库、只在临时官方表
+
+    # ---- ① 官方描述回退（临时 kb + 临时 strategies 目录，不碰真实资产：
+    #         record_augment_desc 落盘走临时 know_dir，官方描述绝不写进
+    #         真实 augment_descs.json（OCR 回写文件）） ----
+    tmp = Path(tempfile.mkdtemp(prefix="smoke_strat_kb_"))
+    (tmp / "data").mkdir()
+    (tmp / "know").mkdir()
+    kb_tmp = KnowledgeBase(data_dir=tmp / "data", know_dir=tmp / "know")
+
+    def _write_official(desc_plain, tooltip):
+        (tmp / "hextechs.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-test", "fetched_at": "2026-11-30",
+            "hextechs": {only_official: {
+                "id": 9001, "rarity": 2, "status": "enabled",
+                "tooltip": tooltip, "description_plain": desc_plain,
+                "role_groups": [], "effect_groups": []}}},
+            ensure_ascii=False), encoding="utf-8")
+
+    try:
+        _write_official("官方长描述文本", "短句tooltip")
+        strat.set_dir(tmp)
+        check("官方回退：官方-only 名 augment_desc 语义不变（仍空串）",
+              kb_tmp.augment_desc(only_official) == "")
+        check("官方回退：with_source 落 description_plain（official）",
+              kb_tmp.augment_desc_with_source(only_official)
+              == ("官方长描述文本", "official"))
+        _write_official("", "短句tooltip")
+        strat.reset()
+        strat.set_dir(tmp)      # 清缓存重读
+        check("官方回退：description_plain 空则退 tooltip（official）",
+              kb_tmp.augment_desc_with_source(only_official)
+              == ("短句tooltip", "official"))
+        check("官方回退：库里彻底没有的名 → 双空",
+              kb_tmp.augment_desc_with_source("彻底不存在的名字") == ("", ""))
+        kb_tmp.record_augment_desc(only_official, "真机卡面原文")
+        check("官方回退：OCR 共识优先且来源标 ocr",
+              kb_tmp.augment_desc_with_source(only_official)
+              == ("真机卡面原文", "ocr"))
+        check("官方回退：共识后 with_source 与 augment_desc 同文本",
+              kb_tmp.augment_desc(only_official) == "真机卡面原文")
+    finally:
+        # 套路接入案 20261130：切回冒烟套路基线目录（不 reset 回真实缓存）
+        strat.set_dir(_SMOKE_STRAT_DIR)
+
+    # ---- ② 白名单并集防回退（对真实重生成产物断言） ----
+    names_doc = _json.loads(
+        (root / "hexa" / "knowledge" / "augment_names.json")
+        .read_text(encoding="utf-8"))
+    names = names_doc.get("names") or []
+    csv_names = set()
+    with open(root / "data" / "hero_augments.csv", encoding="utf-8-sig") as f:
+        rd = _csv.reader(f)
+        next(rd, None)
+        for row in rd:
+            if len(row) >= 6 and row[5].strip():
+                csv_names.add(row[5].strip())
+    tags = _json.loads(
+        (root / "hexa" / "knowledge" / "augments.json")
+        .read_text(encoding="utf-8")).get("augments", {})
+    base = csv_names | {k.strip() for k in tags if k.strip()}
+    check("白名单：augment_names.json ⊇ CSV ∪ 标签库（只增不删）",
+          set(names) >= base,
+          f"缺 {sorted(base - set(names))[:5]}")
+
+    # ---- ③ OCR 自匹配回归：白名单全量名 match_augment 必须回本体 ----
+    # 口径（20261130 实测两例固有歧义，非白名单缺陷，注释留痕）：
+    # - 「罪恶快感」/「罪恶快感！」：官方目录标点变体并存，按引擎同款
+    #   清洗后同串，extractOne 平分必取其一——OCR 本就无法区分标点，
+    #   匹配到同清洗形变体即算命中；
+    # - 「邦！」：清洗后单字，OcrEngine 主动拒判（len<2 防噪守卫，
+    #   match_augment 文档化行为），名单侧无法修复。
+    def _clean(t):
+        return "".join(ch for ch in t
+                       if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
+    oe = OcrEngine(kb)
+    bad, collided, too_short = [], [], []
+    for n in names:
+        got = (oe.match_augment(n) or (None, 0))[0]
+        if got == n:
+            continue
+        if len(_clean(n)) < 2:
+            too_short.append(n)
+        elif got and _clean(got) == _clean(n):
+            collided.append(n)
+        else:
+            bad.append(n)
+    check(f"OCR 自匹配回归：白名单 {len(names)} 名回本体/同清洗形变体",
+          not bad,
+          f"bad={bad[:5]} 短字拒判={too_short} 标点变体={collided}")
+
+
+# 输出 JSON schema 段快照（套路接入案 20261130 第 0 项）：从 system2
+# SYSTEM_PROMPT 的「输出 JSON schema」起逐字抄录——防 schema 段漂移的
+# 锚从「git show HEAD」换成测试内字面量（无 .git 环境不红，提交后不会
+# 自己比自己）。改 schema 段时必须同步改这里。
+_S2_SCHEMA_SNAPSHOT = '''输出 JSON schema（字段缺一不可）：
+{
+ "briefing":         "<=40字开局定调",                                                      // 一句话概括本局要点：敌方构成威胁/我方阵容缺口/出装大方向，供局内常驻展示
+ "augment_affinity": [{"name":"海克斯名","bias":"ad|ap|tank|none","note":"<=18字"}],   // 12~20 个，按该英雄适配度降序
+ "opening_items":    [{"combo":["装备名"],"when":"<=10字适用场景"}],                    // 恰好 3 组
+ "builds":           [{"name":"<=8字流派名","path":"ap|ad|tank","items":["装备名"],      // 2~4 个方案
+                       "note":"<=24字本局适配理由"}],
+ "skill_order":      "主X副Y",
+ "augment_item_links":[{"augment":"海克斯名","shift":"出装影响<=20字","reason":"<=24字"}] // 0~5 条
+}'''
+
+
+def test_strategies_system2_context():
+    """套路接入 System2 上下文（T3 套路接入案 20261130）：①ChampionContext
+    透传 kb 装载 .strategies/.augment_notes，AI 路径与规则降级路径同源同参
+    （两个构造点同一 kb 实参）；②prompt《套路参考》块只在有缓存时出现
+    （无缓存不追加任何字节），套路里非白名单名被装载端过滤；③候选名单
+    描述来源标注——OCR 库缺席的 top20 名回落官方描述并触发标题追加说明；
+    ④铁律 6 进 SYSTEM_PROMPT 且「输出 JSON schema」段与内嵌快照逐字一致
+    （无 .git 环境（GitHub zip）里 git show 会失败，提交后又会自己比
+    自己永远绿——改为测试内字面量快照，两个问题一起断根）；
+    结束 finally 切回冒烟套路基线目录。"""
+    print("\n[27] 套路接入 System2：上下文透传 + prompt 套路参考块")
+    import json as _json
+    import tempfile
+
+    from hexa.ai import system2 as _s2
+    from hexa.knowledge import strategies as strat
+
+    hero = "暗裔剑魔"          # 与 test_ai_engine canned ctx_json 同英雄
+    good1, good2 = sorted(kb.augment_names)[:2]     # 库内真实白名单名
+    bad_name = "绝不存在的假海克斯"                  # valid_augment 为假
+    title_plain = ("《海克斯候选名单》（该英雄先验 top20；含档位与语义标签："
+                   "bias=路线倾向，tags=玩法标签，升级型=升级已购装备；"
+                   "带「原文」的是卡面 OCR 直出事实，与标签冲突时以原文为准）")
+    tmp = Path(tempfile.mkdtemp(prefix="smoke_strat_s2_"))
+    tmp_empty = Path(tempfile.mkdtemp(prefix="smoke_strat_s2_empty_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    atexit.register(shutil.rmtree, tmp_empty, ignore_errors=True)
+    try:
+        top20 = kb.top_augments(hero, 20)
+        off_name = next((n for n in top20 if not kb.augment_desc(n)), "")
+        check("fixture 前置：top20 存在无 OCR 描述名（官方描述可挂钩）",
+              bool(off_name), str([n for n in top20
+                                   if not kb.augment_desc(n)][:3]))
+        # ---- fixture：index + 英雄文件 + hextechs + associations ----
+        (tmp / "index.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-t3", "fetched_at": "2026-11-30",
+            "source": "test", "heroes": {"暗裔剑魔": 266}},
+            ensure_ascii=False), encoding="utf-8")
+        (tmp / "266.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-t3", "fetched_at": "2026-11-30",
+            "hero_id": 266, "hero_cn": "暗裔剑魔",
+            "strategies": [{
+                "id": "333", "name": "破甲重装剑魔", "rating": "S",
+                "augment_groups": [
+                    {"title": "必选", "augments": [good1, bad_name]},
+                    {"title": "可选", "augments": [good2]}],
+                "augment_note": "Q可以直接触发联动海克斯（测试说明）",
+                "tips": "对拼期卡Q斩杀线（测试提示）",
+                "notes": ["先手E拉满怒气", "大除外都走破甲线"],
+                "skill_order": "Q > E > W",
+                "summoner_spells": ["mark", "flash"]}],
+            "linkages": [{"augments": [good1, "假名"], "rating": "S",
+                          "remark": "Q可触发联动（测试）"}],
+            "dropped_augment_ids": []}, ensure_ascii=False),
+            encoding="utf-8")
+        ht = {good1: {"id": 1001, "rarity": 2, "status": "enabled",
+                      "tooltip": "t1", "description_plain": "d1",
+                      "role_groups": [], "effect_groups": []}}
+        if off_name:
+            ht[off_name] = {"id": 9002, "rarity": 2, "status": "enabled",
+                            "tooltip": "",
+                            "description_plain":
+                                "官方目录描述（测试）：造成额外真实伤害",
+                            "role_groups": [], "effect_groups": []}
+        (tmp / "hextechs.json").write_text(_json.dumps(
+            {"schema": 1, "release": "r-t3", "hextechs": ht},
+            ensure_ascii=False), encoding="utf-8")
+        (tmp / "associations.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-t3", "fetched_at": "2026-11-30",
+            "hero_ratings": {"暗裔剑魔": [
+                {"name": good2, "rating": "A", "remark": "尖端加快叠泪（测试）"},
+                {"name": bad_name, "rating": "B", "remark": "假名须被过滤"}]}},
+            ensure_ascii=False), encoding="utf-8")
+
+        # ---- 有缓存：AI 路径 prompt 与 ctx 透传 ----
+        strat.set_dir(tmp)
+        canned = _make_ctx_json(hero)
+        cap = FakeClient([canned])
+        ctx_ai = _s2.generate(kb, rules, cap, hero, [hero], ["黑暗之女"])
+        user = cap.calls[0]
+        check("System2 prompt 带《套路参考》块与套路名（AI 路径）",
+              ctx_ai.source == "ai" and "《套路参考》" in user
+              and "破甲重装剑魔" in user, user[:80])
+        blk = user[user.index("《套路参考》"):user.index("\n\n数据版本")]
+        check("套路块渲染组/说明/提示/玩法/联动点评（白名单名，假名被滤）",
+              f"必选：{good1}" in blk and f"可选：{good2}" in blk
+              and "海克斯说明：Q可以直接触发联动海克斯（测试说明）" in blk
+              and "提示：对拼期卡Q斩杀线（测试提示）" in blk
+              and "玩法：先手E拉满怒气／大除外都走破甲线" in blk
+              and f"{good1}(S)：Q可触发联动（测试）" in blk
+              and f"{good2}(A)：尖端加快叠泪（测试）" in blk
+              and bad_name not in blk, blk)
+        check("套路块不渲染召唤师技能/加点（出装加点仍锚 OP.GG）",
+              "Q > E > W" not in blk and "mark" not in blk
+              and "flash" not in blk, blk[:80])
+        check("《套路参考》块无胜率/百分号（数据层没存，保持没有）",
+              "%" not in blk and "胜率" not in blk, blk[:80])
+        st_names = [n for st in ctx_ai.strategies
+                    for g in st.get("augment_groups") or []
+                    for n in g.get("augments") or []]
+        note_names = [e.get("name") for e in ctx_ai.augment_notes]
+        check("ctx.strategies/augment_notes 非空且名字全过白名单",
+              ctx_ai.strategies and st_names
+              and all(kb.valid_augment(n) for n in st_names)
+              and bad_name not in st_names and bad_name not in user
+              and ctx_ai.augment_notes and note_names
+              and all(kb.valid_augment(n) for n in note_names)
+              and bad_name not in note_names, str(note_names))
+
+        # ---- 官方描述标注（2d）：OCR 库缺席名渲染「官方描述:」+标题追加 ----
+        aug_line = _s2._fmt_augments(kb, hero)
+        check("候选名单：官方-only 名渲染「官方描述:」（ocr 缺席回退）",
+              bool(off_name) and "官方描述:官方目录描述（测试）" in aug_line,
+              aug_line[:120])
+        check("候选名单标题追加了官方描述说明（仅当出现官方条目）",
+              "；带「官方描述」的是官方目录文本，同样以描述为准）" in user
+              and title_plain not in user, "")
+
+        # ---- 同源同参：模型两连败 → 降级路径套路事实与 AI 路径相等 ----
+        cap_rule = FakeClient([])      # 空 script → "{}"×2 → 降级
+        ctx_rule = _s2.generate(kb, rules, cap_rule, hero, [hero],
+                                ["黑暗之女"])
+        check("降级路径同源同参（strategies/augment_notes 与 AI 路径相等）",
+              ctx_rule.source == "rule"
+              and ctx_rule.strategies == ctx_ai.strategies
+              and ctx_rule.augment_notes == ctx_ai.augment_notes,
+              f"{ctx_rule.source} {len(ctx_rule.strategies)}")
+
+        # ---- 无缓存：prompt 不追加《套路参考》，标题保持改动前原文 ----
+        strat.set_dir(tmp_empty)
+        cap_none = FakeClient([canned])
+        ctx_none = _s2.generate(kb, rules, cap_none, hero, [hero],
+                                ["黑暗之女"])
+        user_none = cap_none.calls[0]
+        check("无缓存：prompt 无《套路参考》/官方描述且候选名单标题原文",
+              "《套路参考》" not in user_none
+              and "官方描述:" not in user_none
+              and "官方目录文本" not in user_none
+              and title_plain in user_none
+              and ctx_none.source == "ai", user_none[:80])
+        check("无缓存：ctx.strategies/augment_notes 为空列表",
+              ctx_none.strategies == [] and ctx_none.augment_notes == [])
+        check("无缓存：_fmt_augments 无描述前缀（官方回退静默缺席）",
+              "官方描述:" not in _s2._fmt_augments(kb, hero))
+
+        # ---- 铁律 6 进 SYSTEM_PROMPT；schema 段与 HEAD 逐字一致 ----
+        check("SYSTEM_PROMPT 含铁律 6 关键句（仅作参考/已过白名单/不破锚点）",
+              "《套路参考》" in _s2.SYSTEM_PROMPT
+              and "已过白名单" in _s2.SYSTEM_PROMPT
+              and "OP.GG 锚点" in _s2.SYSTEM_PROMPT)
+        new_schema = _s2.SYSTEM_PROMPT[
+            _s2.SYSTEM_PROMPT.index("输出 JSON schema"):]
+        check("输出 JSON schema 段与快照逐字一致（schema 段防漂移）",
+              new_schema == _S2_SCHEMA_SNAPSHOT, new_schema[:80])
+    finally:
+        # 切回冒烟套路基线目录（套路接入案 20261130：不 reset 回真实缓存）
+        strat.set_dir(_SMOKE_STRAT_DIR)
+
+
+def test_strategies_system1_fit_and_overlay():
+    """套路接入 System1 选卡贴合 + 引擎/状态/overlay 贯通（套路接入案
+    20261130 T4）：①rank_augments_with_fit 输出 {grades, fit_strategy}，
+    fit_strategy 逐字对上 ctx.strategies 名字（不存在/空串/LLMError →
+    None），rank_augments 薄包装协议不变（list 且与 grades 一致）；②
+    《套路参考》块在《本轮卡片描述》之前、无 %/胜率、不渲染
+    notes/加点/召唤师技能；无套路 ctx 的 prompt 不含「套路参考」
+    「fit_strategy」且 max_tokens 仍 260（有块 320）；③引擎 rank_cards
+    整形 {"ranks","fit"}：fit.augments 取必选组（白名单外假名已被装载端
+    滤掉）/无必选组取第一组/无组取空/s1 旧口径 list 兼容整形；
+    ④_augment_descs 走 augment_desc_with_source 取文本（旧 kb 退
+    augment_desc，两头皆无 → None）；⑤GameSession card_fit 生命周期
+    （dict 回包入位/迟到 serial 不写入/同结论精修 fit 仍刷新/旧 list
+    回包 fit 清空/新一轮先清/None 失败信号不残留/reroll 与 clear 清空/
+    复盘行带贴合套路）；⑥overlay _fit_line 三态 + 内容签名对 card_fit
+    敏感。结束 finally 切回冒烟套路基线目录。"""
+    print("\n[28] 套路接入 System1 贴合 + 引擎/状态/overlay 贯通")
+    import json as _json
+    import tempfile
+
+    from hexa.ai import system1 as _s1
+    from hexa.ai.client import LLMError as _LLMError
+    from hexa.ai.engine import _augment_descs
+    from hexa.ai.system2 import ChampionContext as _CC
+    from hexa.core.fit_text import format_fit_line
+    from hexa.knowledge import strategies as strat
+    from hexa.ui.overlay import (_fit_line as _fitline,
+                                 overlay_content_signature as _sig)
+
+    hero = "暗裔剑魔"
+    good1, good2 = sorted(kb.augment_names)[:2]
+    bad_name = "绝不存在的假海克斯"          # valid_augment 为假
+    fit_name = "破甲重装剑魔"
+
+    class _TokClient(FakeClient):
+        """记录 max_tokens 的 FakeClient（260/320 降额断言用）"""
+
+        def __init__(self, script):
+            super().__init__(script)
+            self.max_tokens_seen = []
+
+        def chat(self, system, user, max_tokens=None, json_mode=True,
+                 purpose=""):
+            self.max_tokens_seen.append(max_tokens)
+            return super().chat(system, user, max_tokens=max_tokens,
+                                json_mode=json_mode, purpose=purpose)
+
+    tmp = Path(tempfile.mkdtemp(prefix="smoke_strat_s1_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    try:
+        # ---- fixture：index + 英雄文件（3 套：必选组/无必选组/空组）----
+        (tmp / "index.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-t4", "fetched_at": "2026-11-30",
+            "source": "test", "heroes": {"暗裔剑魔": 266}},
+            ensure_ascii=False), encoding="utf-8")
+        (tmp / "266.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-t4", "fetched_at": "2026-11-30",
+            "hero_id": 266, "hero_cn": "暗裔剑魔",
+            "strategies": [
+                {"id": "901", "name": fit_name, "rating": "S",
+                 "augment_groups": [
+                     {"title": "必选", "augments": [good1, bad_name]},
+                     {"title": "可选", "augments": [good2]}],
+                 "augment_note": "Q可直接触发联动海克斯（测试说明）",
+                 "tips": "对拼期卡Q斩杀线（测试提示）",
+                 "notes": ["先手E拉满怒气"], "skill_order": "Q > E > W",
+                 "summoner_spells": ["mark", "flash"]},
+                {"id": "902", "name": "大招流", "rating": "A",
+                 "augment_groups": [{"title": "可选", "augments": [good2]}],
+                 "augment_note": "", "tips": "大招流（测试）", "notes": [],
+                 "skill_order": "", "summoner_spells": []},
+                {"id": "903", "name": "空组套", "rating": "B",
+                 "augment_groups": [{"title": "必选", "augments": [bad_name]}],
+                 "augment_note": "", "tips": "", "notes": [],
+                 "skill_order": "", "summoner_spells": []}],
+            "linkages": [{"augments": [good1, bad_name], "rating": "S",
+                          "remark": "Q可触发联动（测试）"}],
+            "dropped_augment_ids": []}, ensure_ascii=False), encoding="utf-8")
+        (tmp / "associations.json").write_text(_json.dumps({
+            "schema": 1, "release": "r-t4", "fetched_at": "2026-11-30",
+            "hero_ratings": {"暗裔剑魔": [
+                {"name": good2, "rating": "A", "remark": "尖端加快叠泪"}]}},
+            ensure_ascii=False), encoding="utf-8")
+
+        strat.set_dir(tmp)
+        ctx = _CC(_json.loads(_make_ctx_json(hero)), hero, kb=kb)
+        cards = [good1, good2,
+                 next(n for n in sorted(kb.augment_names)
+                      if n not in (good1, good2))]
+        rule_ranks = [{"name": n, "grade": "B", "reason": "基准档"}
+                      for n in cards]
+        check("fixture：ctx 带套路（假名被装载端滤掉）与联动点评",
+              len(ctx.strategies) == 3
+              and ctx.strategies[0]["name"] == fit_name
+              and ctx.strategies[0]["augment_groups"][0]["augments"] == [good1]
+              and ctx.strategies[2]["augment_groups"] == []
+              and ctx.augment_notes
+              and all(e["name"] in (good1, good2) for e in ctx.augment_notes),
+              str([s["name"] for s in ctx.strategies]))
+
+        # ---- ① with_fit：命中 / 不存在 / 空串 / LLMError / 薄包装 ----
+        c1 = _TokClient([_json.dumps({
+            "grades": [{"name": cards[0], "grade": "S", "reason": "贴合套路"}],
+            "fit_strategy": fit_name})])
+        res = _s1.rank_augments_with_fit(
+            c1, ctx, hero, cards, [good1], ["多兰之刃"], "威胁摘要", rule_ranks)
+        check("with_fit：命中套路名逐字透传",
+              res["fit_strategy"] == fit_name and res["grades"]
+              and res["grades"][0]["name"] == cards[0]
+              and res["grades"][0]["grade"] == "S", str(res)[:120])
+        u1 = c1.calls[-1]
+        blk = u1[u1.index("套路参考"):]
+        check("套路块带 套路名/必选组/可选组/提示/联动点评（假名不出现）",
+              fit_name in u1 and f"必选：{good1}" in blk
+              and f"可选：{good2}" in blk
+              and "提示：对拼期卡Q斩杀线（测试提示）" in blk
+              and f"{good1}(S)：Q可触发联动（测试）" in blk
+              and f"{good2}(A)：尖端加快叠泪" in blk
+              and bad_name not in blk, blk[:160])
+        check("套路块无 %/胜率，不渲染 notes/加点/召唤师技能",
+              "%" not in blk and "胜率" not in blk
+              and "先手E拉满怒气" not in blk and "Q > E > W" not in blk
+              and "mark" not in blk, blk[:80])
+        check("with_fit：有套路块 max_tokens=320；套路块在原文描述段之前",
+              c1.max_tokens_seen[-1] == 320, str(c1.max_tokens_seen))
+        c_d = _TokClient([_json.dumps({
+            "grades": [], "fit_strategy": fit_name})])
+        _s1.rank_augments_with_fit(c_d, ctx, hero, cards, [], [], "",
+                                   rule_ranks,
+                                   descriptions={cards[0]: "测试描述原文"})
+        u_d = c_d.calls[-1]
+        check("套路块位于《本轮卡片描述》之前",
+              0 <= u_d.index("套路参考") < u_d.index("本轮卡片描述"), "")
+
+        c2 = _TokClient([_json.dumps({
+            "grades": [], "fit_strategy": "不存在的套路"})])
+        res2 = _s1.rank_augments_with_fit(
+            c2, ctx, hero, cards, [], [], "", rule_ranks)
+        check("with_fit：不存在的套路名置 None（grades 仍保规则基准）",
+              res2["fit_strategy"] is None
+              and [g["name"] for g in res2["grades"]] == cards, str(res2)[:120])
+        c3 = _TokClient([_json.dumps({"grades": [], "fit_strategy": ""})])
+        res3 = _s1.rank_augments_with_fit(
+            c3, ctx, hero, cards, [], [], "", rule_ranks)
+        check("with_fit：空串置 None", res3["fit_strategy"] is None, "")
+
+        irrelevant = [n for n in sorted(kb.augment_names)
+                      if n not in (good1, good2)][:3]
+        c_rel = _TokClient([_json.dumps({"grades": [], "fit_strategy": fit_name})])
+        rel = _s1.rank_augments_with_fit(
+            c_rel, ctx, hero, irrelevant, [], [], "",
+            [{"name": n, "grade": "B", "reason": "基准"} for n in irrelevant])
+        check("相关性过滤：无交集套路不进 prompt 且 fit 强制 None",
+              "套路参考" not in c_rel.calls[-1]
+              and c_rel.max_tokens_seen[-1] == 260
+              and rel["fit_strategy"] is None, str(rel)[:120])
+
+        class _ErrClient(FakeClient):
+            def chat(self, *a, **k):
+                raise _LLMError("boom")
+
+        res4 = _s1.rank_augments_with_fit(
+            _ErrClient([]), ctx, hero, cards, [], [], "", rule_ranks)
+        check("with_fit：LLMError 降级 {rule_ranks, fit None}",
+              res4 == {"grades": rule_ranks, "fit_strategy": None},
+              str(res4)[:120])
+
+        c5 = _TokClient([_json.dumps({
+            "grades": [{"name": cards[0], "grade": "S", "reason": "贴合套路"}],
+            "fit_strategy": fit_name})])
+        grades = _s1.rank_augments(c5, ctx, hero, cards, [], [], "", rule_ranks)
+        check("rank_augments 薄包装：仍返回 list 且与 grades 一致",
+              isinstance(grades, list) and grades == res["grades"],
+              str(grades[:1]))
+
+        # ---- ② 无套路 ctx：prompt/max_tokens 与接入前逐字节一致 ----
+        ctx_none = _CC(_json.loads(_make_ctx_json(hero)), hero)    # 不传 kb → 双空列表
+        c6 = _TokClient([_json.dumps({
+            "grades": [{"name": cards[0], "grade": "S", "reason": "r"}]})])
+        _s1.rank_augments_with_fit(c6, ctx_none, hero, cards, [], [], "",
+                                   rule_ranks)
+        u6 = c6.calls[-1]
+        check("无套路 ctx：prompt 无「套路参考」「fit_strategy」，260",
+              "套路参考" not in u6 and "fit_strategy" not in u6
+              and c6.max_tokens_seen[-1] == 260,
+              f"{c6.max_tokens_seen} {u6[:60]}")
+
+        # ---- ③ 引擎 rank_cards 整形 {"ranks","fit"} ----
+        eng, c1e, _c2e = build_ai_engine(script_s2=[_make_ctx_json(hero)])
+        results = []
+        eng.bind(lambda kind, payload, serial:
+                 results.append((kind, payload, serial)))
+        eng.start_game(hero, [hero], ["黑暗之女"])
+        deadline = time.time() + 5
+        while eng.cache.get() is None and time.time() < deadline:
+            time.sleep(0.02)
+        check("fixture：引擎 ctx 带套路", bool(eng.cache.get().strategies))
+
+        def _wait_pay(serial, timeout=5.0):
+            end = time.time() + timeout
+            while time.time() < end:
+                hits = [p for k, p, sr in results
+                        if k == KIND_RANKS and sr == serial]
+                if hits:
+                    return hits[-1]
+                time.sleep(0.02)
+            return None
+
+        c1e.script.append(_json.dumps({
+            "grades": [{"name": cards[0], "grade": "S", "reason": "r"}],
+            "fit_strategy": fit_name}))
+        eng.rank_cards(hero, cards, [], [], None, serial=41)
+        pay = _wait_pay(41)
+        check("引擎整形：fit=必选组（假名已被滤）且 ranks 保模型档",
+              pay and pay["fit"] == {"name": fit_name, "group_title": "必选",
+                                     "augments": [good1],
+                                     "tip": "对拼期卡Q斩杀线（测试提示）"}
+              and pay["ranks"][0] == {"name": cards[0], "grade": "S",
+                                      "reason": "r"}, str(pay)[:160])
+        c1e.script.append(_json.dumps({"grades": [], "fit_strategy": "大招流"}))
+        eng.rank_cards(hero, cards, [], [], None, serial=42)
+        pay = _wait_pay(42)
+        check("引擎整形：无必选组取第一组并保留真实组名",
+              pay and pay["fit"] == {"name": "大招流", "group_title": "可选",
+                                     "augments": [good2],
+                                     "tip": "大招流（测试）"},
+              str(pay and pay["fit"]))
+        c1e.script.append(_json.dumps({"grades": [], "fit_strategy": "空组套"}))
+        eng.rank_cards(hero, cards, [], [], None, serial=43)
+        pay = _wait_pay(43)
+        check("引擎整形：无组/无事实交集 → fit None（不硬拐）",
+              pay and pay["fit"] is None, str(pay and pay["fit"]))
+        c1e.script.append(_json.dumps({"grades": [], "fit_strategy": "不存在的套路"}))
+        eng.rank_cards(hero, cards, [], [], None, serial=44)
+        pay = _wait_pay(44)
+        check("引擎防幻觉：fit 名不在 ctx → fit None",
+              pay and pay["fit"] is None, str(pay and pay["fit"]))
+        # 旧口径兼容：s1 仍返回 list → {"ranks": list, "fit": None}
+        _orig_fit = _s1.rank_augments_with_fit
+        _s1.rank_augments_with_fit = (
+            lambda *a, **k: [{"name": cards[0], "grade": "S",
+                              "reason": "旧口径"}])
+        try:
+            eng.rank_cards(hero, cards, [], [], None, serial=45)
+            pay = _wait_pay(45)
+        finally:
+            _s1.rank_augments_with_fit = _orig_fit
+        check("引擎兼容：旧口径 list → {ranks, fit None}",
+              isinstance(pay, dict) and pay["fit"] is None
+              and pay["ranks"] == [{"name": cards[0], "grade": "S",
+                                    "reason": "旧口径"}], str(pay)[:120])
+
+        # ---- ④ _augment_descs：with_source 取文本（旧 kb 退级） ----
+        exp = {n: kb.augment_desc_with_source(n)[0] for n in [good1]
+               if kb.augment_desc_with_source(n)[0]}
+        check("_augment_descs：OCR 共识优先/官方回退（with_source 取文本）",
+              _augment_descs(kb, [good1]) == (exp or None), str(exp))
+
+        class _LegacyKB:
+            def augment_desc(self, n):
+                return {"旧名": "旧描述"}.get(n, "")
+
+        check("_augment_descs：旧 kb 无 with_source 接口退 augment_desc",
+              _augment_descs(_LegacyKB(), ["旧名"]) == {"旧名": "旧描述"})
+        check("_augment_descs：两头皆无 → None（不编造）",
+              _augment_descs(kb, [bad_name]) is None)
+
+        # ---- ⑤ GameSession card_fit 生命周期 ----
+        s = GameSession(kb, rules)
+        s.on_game_start({"ally": [hero], "enemy": ["黑暗之女"],
+                         "my_hero": hero, "source": "test"})
+        s.on_in_progress()
+        s.on_hex_ui(True)
+        s.rank_augment_cards(cards)
+        check("GameSession：规则基准入位且无 fit",
+              s.ui_state()["card_fit"] is None and len(s.card_ranks) == 3, "")
+        changed = [dict(r, grade=("A" if r["grade"] != "A" else "S"))
+                   for r in s.card_ranks]
+        fit_obj = {"name": fit_name, "group_title": "必选",
+                   "augments": [good1],
+                   "tip": "对拼期卡Q斩杀线（测试提示）"}
+        s._on_engine_result(KIND_RANKS,
+                            {"ranks": changed, "fit": dict(fit_obj)},
+                            s._card_serial)
+        st = s.ui_state()
+        check("GameSession：dict 回包 → ranks+fit 入位",
+              st["card_ranks"] == changed and st["card_fit"] == fit_obj,
+              str(st["card_fit"]))
+        his = [t for _, k, t in s.history["decision"] if k == "card_ranks"]
+        n_his = len(his)
+        check("GameSession：复盘行带朋友式套路短评",
+              his and format_fit_line(fit_obj) in his[-1],
+              his[-1] if his else "")
+        s._on_engine_result(KIND_RANKS,
+                            {"ranks": [dict(r, grade="C") for r in changed],
+                             "fit": {"name": "另一套", "augments": []}},
+                            s._card_serial + 9)
+        st = s.ui_state()
+        check("GameSession：serial 不匹配的迟到回包不写入",
+              st["card_fit"] == fit_obj and st["card_ranks"] == changed
+              and len([1 for _, k, _t in s.history["decision"]
+                       if k == "card_ranks"]) == n_his, str(st["card_fit"]))
+        s._on_engine_result(KIND_RANKS,
+                            {"ranks": [dict(r) for r in changed],
+                             "fit": {"name": "大招流", "group_title": "可选",
+                                     "augments": [good2], "tip": "大招流（测试）"}},
+                            s._card_serial)
+        st = s.ui_state()
+        check("GameSession：同结论精修不重写评级但 fit 刷新",
+              st["card_ranks"] == changed
+              and st["card_fit"] == {"name": "大招流", "group_title": "可选",
+                                     "augments": [good2],
+                                     "tip": "大招流（测试）"}
+              and len([1 for _, k, _t in s.history["decision"]
+                       if k == "card_ranks"]) == n_his, str(st["card_fit"]))
+        changed2 = [dict(r, grade=("B" if r["grade"] != "B" else "C"))
+                    for r in changed]
+        s._on_engine_result(KIND_RANKS, changed2, s._card_serial)
+        st = s.ui_state()
+        check("GameSession：旧 list 回包仍正常应用且 card_fit=None",
+              st["card_ranks"] == changed2 and st["card_fit"] is None,
+              str(st["card_fit"]))
+        s.rank_augment_cards(cards)
+        check("GameSession：新一轮评级先清 card_fit（等 AI 回包）",
+              s.ui_state()["card_fit"] is None, "")
+        s.card_ranks_pending = True
+        s._on_engine_result(KIND_RANKS, None, s._card_serial)
+        st = s.ui_state()
+        check("GameSession：None 失败信号清等待态且 fit 不残留",
+              st["card_ranks_pending"] is False and st["card_fit"] is None, "")
+        s._on_engine_result(KIND_RANKS,
+                            {"ranks": changed, "fit": dict(fit_obj)},
+                            s._card_serial)
+        s.on_hex_reroll()
+        check("GameSession：reroll 清 card_fit",
+              s.ui_state()["card_fit"] is None, "")
+        s._on_engine_result(KIND_RANKS,
+                            {"ranks": changed, "fit": dict(fit_obj)},
+                            s._card_serial)
+        s.clear_card_ranks()
+        check("GameSession：clear_card_ranks 清 card_fit",
+              s.ui_state()["card_fit"] is None, "")
+
+        # ---- ⑥ overlay：_fit_line 三态 + 内容签名敏感度 ----
+        check("_fit_line：必选/非必选/无提示/None/空 dict",
+              _fitline({"name": fit_name, "group_title": "必选",
+                        "augments": [good1, good2], "tip": "卡Q斩杀线"})
+              == f"可以顺「{fit_name}」玩：卡Q斩杀线（核心：{good1}、{good2}）"
+              and _fitline({"name": fit_name, "group_title": "可选",
+                            "augments": [good2], "tip": ""})
+              == f"可以顺「{fit_name}」玩（可配：{good2}）"
+              and _fitline({"name": fit_name, "augments": []})
+              == f"可以顺「{fit_name}」玩"
+              and _fitline(None) == "" and _fitline({}) == "",
+              _fitline({"name": fit_name, "group_title": "必选",
+                        "augments": [good1], "tip": "卡Q斩杀线"}))
+        base_state = {"card_ranks": [{"grade": "S", "name": "甲", "reason": "r"}],
+                      "card_fit": {"name": fit_name, "group_title": "必选",
+                                   "augments": [good1], "tip": "卡Q斩杀线"}}
+        alt_state = dict(base_state,
+                         card_fit={"name": "另一套", "group_title": "可选",
+                                   "augments": [good2], "tip": "另一套提示"})
+        tip_state = dict(base_state,
+                         card_fit={"name": fit_name, "group_title": "必选",
+                                   "augments": [good1], "tip": "新的短评"})
+        same_state = dict(base_state,
+                          card_fit={"name": fit_name, "group_title": "必选",
+                                    "augments": [good1], "tip": "卡Q斩杀线"})
+        check("签名：card_fit 名称/组/短评变化 → 签名不同；相同 → 一致",
+              _sig(base_state) != _sig(alt_state)
+              and _sig(base_state) != _sig(tip_state)
+              and _sig(base_state) == _sig(same_state))
+        check("签名：无 fit 与空 fit 占位形状一致（可比）",
+              _sig(dict(base_state, card_fit=None))
+              == _sig(dict(base_state, card_fit={})))
+    finally:
+        # 切回冒烟套路基线目录（套路接入案 20261130：不 reset 回真实缓存）
+        strat.set_dir(_SMOKE_STRAT_DIR)
+
+
+def test_strategies_refresh_chain_and_desc_fallback():
+    """套路接入收尾回归（套路接入案 20261130）：刷新链入链 + 卡面描述库
+    缓存兜底改带来源接口 + System1 描述段标题随来源实况更新 + README 关键
+    文案。①刷新任务体 jobs 含 fetch_strategies.py，且次序
+    fetch_hero_augments < fetch_strategies < gen_champ_profile（后者把套路
+    源里启用的海克斯并入白名单，必须排在其后）；②_desc_fetcher 兜底支经
+    augment_desc_with_source 取文本且不写回（_accept_desc 仍只在 OCR 分支，
+    官方描述绝不进 OCR 共识库）；③System1 卡片描述段新标题提到 OCR 与
+    官方目录；④README 含 STRATEGY_PAYLOAD_KEY / hex.ldmoce.top / 贴合套路
+    三处关键文本。沿用读源码文本断言的既有写法（不执行 app 主流程）。"""
+    print("\n[29] 套路接入收尾：刷新链入链 + 描述兜底带来源 + 标题/README")
+    root = Path(__file__).resolve().parent.parent
+
+    # ---- ① 刷新链：fetch_strategies 入链，次序在 gen_champ_profile 之前 ----
+    app_src = (root / "app.py").read_text(encoding="utf-8")
+    body = app_src[app_src.index("def _run_data_refresh")
+                   :app_src.index("def _start_data_refresh")]
+    jobs_block = body[body.index("jobs = ["):]
+    jobs_block = jobs_block[:jobs_block.index("]]") + 2]
+    check("刷新链入链 fetch_strategies（套路数据源）",
+          "fetch_strategies" in jobs_block, jobs_block)
+    check("刷新链次序：fetch_hero_augments < fetch_strategies < "
+          "gen_champ_profile（套路源启用的海克斯并入白名单须在 gen 派生前）",
+          jobs_block.index("fetch_hero_augments")
+          < jobs_block.index("fetch_strategies")
+          < jobs_block.index("gen_champ_profile"), jobs_block)
+
+    # ---- ② 描述兜底：带来源接口 + 写回路径不变（_accept_desc 只在 OCR 支）----
+    fn = app_src[app_src.index("def _desc_fetcher")
+                 :app_src.index("ranks = session.rank_augment_cards")]
+    check("描述兜底支改经 augment_desc_with_source 取文本",
+          "augment_desc_with_source" in fn, fn[-300:])
+    src_lines = [ln for ln in fn.splitlines()
+                 if "augment_desc_with_source" in ln]
+    check("含 augment_desc_with_source 的语句不含 _accept_desc"
+          "（兜底文本只进 prompt 不写回）",
+          len(src_lines) == 1 and "_accept_desc" not in src_lines[0],
+          str(src_lines))
+    accept_lines = [ln for ln in fn.splitlines() if "_accept_desc(" in ln]
+    check("_accept_desc 仍只在 OCR 分支（写回路径不变）",
+          len(accept_lines) == 1
+          and fn.index("_accept_desc(") < fn.index("augment_desc_with_source"),
+          str(accept_lines))
+
+    # ---- ③ System1 卡片描述段标题：来源实况（OCR 直出优先 + 库内兜底）----
+    s1_src = (root / "hexa" / "ai" / "system1.py").read_text(encoding="utf-8")
+    check("System1 卡片描述段新标题提到 OCR 与官方目录",
+          "本轮卡片描述" in s1_src and "OCR" in s1_src and "官方目录" in s1_src
+          and "本轮卡片原文描述" not in s1_src, s1_src[s1_src.index("本轮卡片描述"):][:80])
+
+    # ---- ④ README：套路数据源/口令/界面文案关键文本 ----
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    check("README 含 STRATEGY_PAYLOAD_KEY / hex.ldmoce.top / 朋友式套路提示",
+          "STRATEGY_PAYLOAD_KEY" in readme and "hex.ldmoce.top" in readme
+          and "可以顺" in readme)
+
+
 if __name__ == "__main__":
+    # 套路隔离基线（套路接入案 20261130）：先于一切 test_ 调用把套路数据
+    # 目录切到空临时目录——冒烟结果与开发机是否带真实套路缓存无关（原因
+    # 见 _SMOKE_STRAT_DIR 处注释）。
+    from hexa.knowledge import strategies as _strat_base
+    _strat_base.set_dir(_SMOKE_STRAT_DIR)
     test_kb()
     test_rules()
     test_session()
@@ -7050,6 +8178,14 @@ if __name__ == "__main__":
     test_desc_consensus_and_ai_ledger()
     test_fetch_hero_augments_pipeline()
     test_n1_tier_probe()
+    test_strategies_decrypt_kat()
+    test_strategies_normalize()
+    test_strategy_whitelist_generation()
+    test_strategies_loader()
+    test_strategies_kb_official_desc_and_whitelist()
+    test_strategies_system2_context()
+    test_strategies_system1_fit_and_overlay()
+    test_strategies_refresh_chain_and_desc_fallback()
     print(f"\n{'='*40}\n通过 {len(PASS)} / 失败 {len(FAIL)}")
     if FAIL:
         print("失败项:", FAIL)

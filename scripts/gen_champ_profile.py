@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """生成知识库派生数据（纯标准库，可重复运行）：
 
-1. hexa/knowledge/augment_names.json      —— 海克斯唯一名白名单（榜单 ∪ 标签库并集）
+1. hexa/knowledge/augment_names.json      —— 海克斯唯一名白名单（榜单 ∪ 标签库 ∪ 套路源启用名单）
 2. hexa/knowledge/champ_damage_profile.json —— 从 DD champion.json 生成英雄伤害类型粗分类
 
 用法: python scripts/gen_champ_profile.py
@@ -22,6 +22,26 @@ DATA = ROOT / "data"
 # augments.json 标签库的 augment 键覆盖库内已知全集。两处取并集，
 # 防止真实存在的海克斯名被挤出 OCR 匹配与 valid_augment 校验集。
 # 校验机制本身不变（仍逐字精确匹配），只是成员范围取全。
+# T2 补充第三源：套路数据源的官方目录（data/cache/strategies/
+# hextechs.json，scripts/fetch_strategies.py 产物）——enabled 名字
+# 并入，榜单/标签库双双缺席的新海克斯由官方全集兜底。
+
+# 上游占位名前缀（占位名案：官方目录混入 GoH_ 开头的内部占位名，非真实名）
+GOH_PLACEHOLDER_PREFIX = "GoH_"
+
+# 上游榜单占位名（20261130 数据健壮性案，kb._load_hero_augments 同款跳过）：
+# 胜率榜存在「？？？」占位行，非真实海克斯——进白名单会给 OCR 匹配/
+# 幻觉校验塞进一个匹配不中任何真名的占位符
+CSV_PLACEHOLDER_NAME = "？？？"
+
+
+def atomic_write_json(obj, path: Path):
+    """先写临时文件再原子替换（宁旧勿坏，fetch_strategies 同款）"""
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    tmp.replace(path)
+
 
 def gen_augment_names():
     names = set()
@@ -29,18 +49,49 @@ def gen_augment_names():
         reader = csv.reader(f)
         next(reader, None)  # 表头
         for row in reader:
-            if len(row) >= 6 and row[5].strip():
-                names.add(row[5].strip())
+            if len(row) < 6:
+                continue
+            name = row[5].strip()
+            if name and name != CSV_PLACEHOLDER_NAME:
+                names.add(name)
     tags = json.loads(
         (KNOW / "augments.json").read_text(encoding="utf-8")).get("augments", {})
     names.update(k.strip() for k in tags if k.strip())
+    # 套路源官方目录并集（可选数据源，无缓存则跳过不阻塞本脚本）
+    strat_path = DATA / "cache" / "strategies" / "hextechs.json"
+    if strat_path.exists():
+        try:
+            table = json.loads(
+                strat_path.read_text(encoding="utf-8")).get("hextechs") or {}
+            if not table:
+                raise ValueError("hextechs 表为空（疑似缓存半截/上游改版）")
+        except Exception as e:
+            # 缓存在场但损坏（20261130 数据健壮性案）：本脚本的白名单是
+            # 「榜单 ∪ 标签库 ∪ 套路源」全量重算，带着坏缓存继续写会把
+            # 上次并入的套路源名字整体挤掉（白名单缩水）。保留旧
+            # augment_names.json 不覆盖，等重抓套路数据后再跑本脚本；
+            # 画像生成不受影响照常执行
+            print(f"[WARN] 套路源缓存存在但损坏，保留旧 augment_names.json"
+                  f"不覆盖: {e}")
+            return
+        before = len(names)
+        for raw_name, ent in table.items():
+            name = str(raw_name).strip()
+            if isinstance(ent, dict) and ent.get("status") == "enabled" \
+                    and name and not name.startswith(GOH_PLACEHOLDER_PREFIX):
+                names.add(name)
+        print(f"[OK] 套路源并入 {len(names) - before} 个启用海克斯名"
+              f"（共 {len(table)} 条官方目录）")
+    else:
+        print("[SKIP] 无套路数据源缓存，跳过其启用海克斯并集")
     out = {
         "count": len(names),
         "names": sorted(names),
     }
     path = KNOW / "augment_names.json"
-    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"[OK] augment_names.json: {len(names)} 个唯一海克斯名（榜单 ∪ 标签库并集） -> {path}")
+    atomic_write_json(out, path)
+    print(f"[OK] augment_names.json: {len(names)} 个唯一海克斯名"
+          f"（榜单 ∪ 标签库 ∪ 套路源启用名单） -> {path}")
 
 # ── 2. 英雄伤害粗分类画像 ─────────────────────────────────────────
 # P0 启发式（P1 用 DD 精化/特例覆盖）：
@@ -113,11 +164,14 @@ def gen_damage_profile():
     out = {
         "version": version,
         "generated_at": datetime.date.today().isoformat(),
-        "note": "P0 启发式粗分类（DD tags 推断）+ 23 条人工特例覆盖（双修/无 Mage 标签 AP 等）",
+        # 条数动态取（防增删特例后文案失真）
+        "note": (f"P0 启发式粗分类（DD tags 推断）+ "
+                 f"{len(MANUAL_OVERRIDES)} 条人工特例覆盖"
+                 f"（双修/无 Mage 标签 AP 等）"),
         "champions": profile,
     }
     path = KNOW / "champ_damage_profile.json"
-    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_write_json(out, path)
     ap = sum(1 for v in profile.values() if v["damage"] == "ap")
     ad = sum(1 for v in profile.values() if v["damage"] == "ad")
     tk = sum(1 for v in profile.values() if v["is_tank"])

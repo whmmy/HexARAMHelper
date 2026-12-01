@@ -4,6 +4,9 @@
     等级/KDA/实际装备原样直出）+ OP.GG builds + 海克斯先验 top20
   （逐条带 KB 语义标签：path_bias/tags/升级型——新模式海克斯基座模型多无
   先验，喂事实把"评亲和"从考幻觉变成按事实+阵容做语境排序）
+  + 第三方人工套路《套路参考》（套路接入案 20261130，纯可选上下文：
+  只作海克斯亲和排序/note 与流派命名参考，出装仍锚 OP.GG；无缓存不进
+  prompt）
 输出：ChampionContext（海克斯亲和/出门装方案/多流派出装方案/海克斯→出装联动）
 质量链：JSON 解析 → schema 校验 → 装备/海克斯名过 B 层校验（防幻觉）
       → 失败重试 1 次（附上次失败原因）→ 再失败降级规则版 Context（离线兜底）。
@@ -12,6 +15,10 @@ import threading
 
 from hexa.ai.client import LLMError, parse_json
 from hexa.core.rules_engine import _is_fullstat_item
+# 套路接入案 20261130：第三方「海克斯大乱斗一图流」人工套路只读加载器。
+# 别名 strat 而非 strategies——ChampionContext.strategies 属性与 generate
+# 局部变量都要用原名，模块名让位（缺缓存时接口全返空，见加载器头注）。
+from hexa.knowledge import strategies as strat
 
 SYSTEM_PROMPT = """你是英雄联盟「海克斯大乱斗（ARAM Mayhem）」的版本军师。\
 你的任务：为指定英雄预生成一局的知识上下文（ChampionContext），供局内快速裁决使用。
@@ -22,6 +29,7 @@ SYSTEM_PROMPT = """你是英雄联盟「海克斯大乱斗（ARAM Mayhem）」�
 3. 方案是"流派"而非伤害类型：同一伤害类型可以有多个流派方案（如 AP 的灼烧消耗流/金身容错流/爆发流），也要覆盖其他伤害类型的方案；每个方案是一套完整出装序列，供局内按战局切换。
 4. "升级型"海克斯的决策语义是"升级哪件已购装备"，写亲和 note 时据此与普通海克斯区分。
 5. 只输出 JSON，不输出任何其他文字。
+6. 若提供了《套路参考》：它是第三方人工撰写的攻略，仅作海克斯亲和的排序与 note、流派命名与适配理由的参考；其中的海克斯名已过白名单，可以用于 augment_affinity（包括不在《海克斯候选名单》top20 里的）；套路里的出装不作为依据，不得因此改变方案核心三件的 OP.GG 锚点。
 
 输出 JSON schema（字段缺一不可）：
 {
@@ -53,21 +61,20 @@ def _fmt_builds(kb, hero: str) -> str:
     return "\n".join(lines)
 
 
-def _fmt_augments(kb, hero: str, n: int = 20) -> str:
-    """先验 top20 逐条带 KB 语义标签（bias/tags/升级型）。
+def _augment_entries(kb, hero: str, n: int = 20):
+    """候选名单渲染条目迭代（套路接入案 20261130 拆出，供两处共用）。
 
-    海克斯大乱斗是新模式，基座模型对很多海克斯名零先验——只给"名(档位)"
-    等于考幻觉；augments.json 的翻译事实喂进来，亲和评级才有依据。
-    20261013 描述自举贯通：augment_descs 的卡面 OCR 原文一并直出——
-    标签是离线压缩结论（可能过时/误标，实锤 大法师 被标 ap/法穿/爆发
-    而原文是技能花费返还），带原文的条目以原文为准，与 System1 评级
-    prompt 同口径。截 60 字防 prompt 膨胀（top20 × 60 ≈ 1.2k 上限）。
+    返回 (parts, official_seen)：parts 为逐条渲染文本列表（None=该英雄
+    无先验数据，由调用方落「暂无数据」文案）；official_seen 标记本次
+    渲染是否出现过「官方描述」条目——候选名单标题的补充说明只在它为
+    真时追加，保证无套路缓存时 prompt 与接入前逐字节一致。
     """
     top = kb.top_augments(hero, n)
     if not top:
-        return "（该英雄暂无海克斯先验数据）"
+        return None, False
     infos = kb.hero_augments.get(hero, {})
     parts = []
+    official_seen = False
     for name in top:
         if name not in infos:
             continue
@@ -78,10 +85,33 @@ def _fmt_augments(kb, hero: str, n: int = 20) -> str:
             bits.append("tags:" + "/".join(tags))
         if tag.get("is_upgrade"):
             bits.append("升级型")
-        desc = (kb.augment_desc(name) or "").strip()
+        # 描述来源标注（T2 官方描述回退）：OCR 卡面原文仍渲染「原文:」
+        # （真机事实优先级不变）；仅 OCR 库缺席时回落套路源官方目录
+        # 文本，渲染「官方描述:」并标记标题需追加说明。
+        desc, src = kb.augment_desc_with_source(name)
+        desc = (desc or "").strip()
         if desc:
-            bits.append("原文:" + desc[:60])
+            bits.append(("原文:" if src == "ocr" else "官方描述:") + desc[:60])
+            if src != "ocr":
+                official_seen = True
         parts.append(f"{name}（{'，'.join(bits)}）")
+    return parts, official_seen
+
+
+def _fmt_augments(kb, hero: str, n: int = 20) -> str:
+    """先验 top20 逐条带 KB 语义标签（bias/tags/升级型）。
+
+    海克斯大乱斗是新模式，基座模型对很多海克斯名零先验——只给"名(档位)"
+    等于考幻觉；augments.json 的翻译事实喂进来，亲和评级才有依据。
+    20261013 描述自举贯通：augment_descs 的卡面 OCR 原文一并直出——
+    标签是离线压缩结论（可能过时/误标，实锤 大法师 被标 ap/法穿/爆发
+    而原文是技能花费返还），带原文的条目以原文为准，与 System1 评级
+    prompt 同口径。截 60 字防 prompt 膨胀（top20 × 60 ≈ 1.2k 上限）。
+    渲染细节在 _augment_entries（generate 标题联动共用同一次迭代）。
+    """
+    parts, _ = _augment_entries(kb, hero, n)
+    if parts is None:
+        return "（该英雄暂无海克斯先验数据）"
     return "；".join(parts) or "（无）"
 
 
@@ -148,10 +178,75 @@ def _fmt_enemy_facts(enemy_facts: dict, enemy: list) -> str:
             "什么海克斯，由你判断）：" + "；".join(rows))
 
 
+def _fmt_strategies(sts: list, notes: list) -> str:
+    """《套路参考》块（套路接入案 20261130，第三方人工套路数据直出）。
+
+    渲染边界（用户拍板）：
+    - 只渲染海克斯名（装载端已过 kb 白名单）与人工撰写的自由文本
+      （组名/海克斯说明/提示/玩法说明/联动点评）——套路数据本就不存
+      装备名，也不得在此补任何装备；不引入胜率/排名数字（数据层没存，
+      保持没有）；summoner_spells/skill_order 不渲染（出装与加点仍锚
+      《OP.GG 数据》，铁律 6）。
+    - 上限：套路 8 套、点评 12 条；组名「必选」全列，其余组最多 8 名；
+      自由文本分段截断，防 prompt 膨胀。
+    - 两者皆空返回空串：无缓存用户的 prompt 不追加任何字节（与接入前
+      逐字节一致）。形状异常由调用方 try 兜（与 _fmt_* 同口径）。
+    """
+    if not sts and not notes:
+        return ""
+    lines = ["《套路参考》（第三方攻略的人工撰写套路，仅供参考：只用于"
+             "海克斯亲和的排序与 note、流派命名与适配理由；出装核心三件"
+             "仍以《OP.GG 数据》为准）"]
+    for st in (sts or [])[:8]:
+        rating = str(st.get("rating") or "").strip()
+        head = (f"- {st.get('name') or ''}"
+                f"（{'评级' + rating if rating else '未评级'}）")
+        segs = []
+        for g in st.get("augment_groups") or []:
+            names = list(g.get("augments") or [])
+            if (g.get("title") or "") != "必选" and len(names) > 8:
+                names = names[:8] + ["…"]
+            if names:
+                segs.append(f"{g.get('title') or ''}：{'、'.join(names)}")
+        if st.get("augment_note"):
+            segs.append("海克斯说明：" + str(st["augment_note"])[:50])
+        if st.get("tips"):
+            segs.append("提示：" + str(st["tips"])[:60])
+        if st.get("notes"):
+            segs.append("玩法：" + "／".join(
+                str(n) for n in st["notes"])[:80])
+        lines.append(head + ("　" + "｜".join(segs) if segs else ""))
+    if notes:
+        bits = []
+        for ent in notes[:12]:
+            rating = str(ent.get("rating") or "").strip()
+            bits.append(f"{ent.get('name') or ''}"
+                        f"({rating or '未评级'})："
+                        f"{str(ent.get('remark') or '')[:50]}")
+        lines.append("海克斯联动点评：" + "；".join(bits))
+    return "\n".join(lines)
+
+
+def _load_strat_ctx(hero: str, kb):
+    """构造点装载套路上下文（策略同 generate 循环外装载）：kb=None（旧
+    mock、各测试直接构造 ctx 处）→ 双空列表；形状异常按空降级——套路是
+    纯可选上下文，绝不许它把 AI 主链或降级路径炸穿（降级路径构造点在
+    generate 的重试 try 之外，必须自兜）。正常路径缺缓存本就返回空列表。
+    """
+    if kb is None:
+        return [], []
+    try:
+        return (list(strat.for_hero(hero, kb)),
+                list(strat.hero_augment_notes(hero, kb)))
+    except (AttributeError, TypeError, ValueError):
+        return [], []
+
+
 class ChampionContext:
     """System2 产物（内存缓存，整局有效；schema 已校验、名字已过 B 层）"""
 
-    def __init__(self, data: dict, hero: str, source: str = "ai", meta: dict = None):
+    def __init__(self, data: dict, hero: str, source: str = "ai",
+                 meta: dict = None, kb=None):
         self.raw = data
         self.hero = hero
         self.source = source          # ai / rule（降级）
@@ -165,6 +260,13 @@ class ChampionContext:
         self.builds = data.get("builds", [])          # 出装方案列表（流派制）
         self.skill_order = data.get("skill_order", "")
         self.augment_item_links = data.get("augment_item_links", [])
+        # 套路上下文透传（套路接入案 20261130）：AI 路径与规则降级路径
+        # 在 generate() 两个构造点传同一 kb 实参，在此装载——天然同源同
+        # 参，「AI 精修」与「AI 失败降级」看到同一份套路事实（冒烟
+        # test_strategies_system2_context 咬住）。kb=None 或缺缓存或形状
+        # 异常（_load_strat_ctx 内兜）→ 两个空列表，消费方按空跳过。
+        # 只作模型上下文（数据直出），不参与任何推荐决策的事实锚。
+        self.strategies, self.augment_notes = _load_strat_ctx(hero, kb)
 
     # ── 查询接口（System1 / GameSession 消费） ────────────────────
 
@@ -432,6 +534,17 @@ def generate(kb, rules, client, hero: str, ally: list, enemy: list,
     返回的 ChampionContext.source 标明 'ai' 或 'rule'（UI 据此显示模式）。
     """
     last_err = None
+    # 套路上下文装载（套路接入案 20261130）：循环外取一次，两轮重试共享
+    # 同一份事实（重试不该翻新数据；ChampionContext 构造点经
+    # _load_strat_ctx 亦同源）。渲染同包 try 与 _fmt_* 同口径——加载器
+    # 只静默兜「缺文件/坏 JSON」，脏形状（strategies 给成字符串等）仍可能
+    # 抛 AttributeError/TypeError，绝不能炸出 engine.gen 后台线程。套路块
+    # 是纯可选上下文：装载/渲染异常按空降级（只损失参考块），AI 主链照常。
+    sts, notes = _load_strat_ctx(hero, kb)
+    try:
+        strat_block = _fmt_strategies(sts, notes)
+    except (AttributeError, TypeError, ValueError):
+        strat_block = ""
     for attempt in range(2):  # 失败重试 1 次
         try:
             # prompt 组装（_fmt_* 读 KB 数据）同在 try 内：知识库数据形状
@@ -445,23 +558,38 @@ def generate(kb, rules, client, hero: str, ally: list, enemy: list,
             facts = _fmt_enemy_facts(enemy_facts, enemy)
             if facts:
                 head += f"\n{facts}"
-            user = "\n\n".join([
+            # 候选名单标题的官方描述补充说明（套路接入案 20261130）只在
+            # 本次渲染真出现过「官方描述」条目时追加——无套路缓存时标题
+            # 与接入前逐字节一致（user prompt 不变）。
+            aug_parts, aug_official = _augment_entries(kb, hero)
+            aug_body = ("（该英雄暂无海克斯先验数据）" if aug_parts is None
+                        else ("；".join(aug_parts) or "（无）"))
+            cand_title = ("《海克斯候选名单》（该英雄先验 top20；含档位与"
+                          "语义标签：bias=路线倾向，tags=玩法标签，"
+                          "升级型=升级已购装备；带「原文」的是卡面 OCR 直出"
+                          "事实，与标签冲突时以原文为准")
+            if aug_official:
+                cand_title += "；带「官方描述」的是官方目录文本，同样以描述为准"
+            cand_title += "）"
+            blocks = [
                 head,
                 f"《OP.GG 数据》\n{_fmt_builds(kb, hero)}",
-                "《海克斯候选名单》（该英雄先验 top20；含档位与语义标签："
-                "bias=路线倾向，tags=玩法标签，升级型=升级已购装备；"
-                "带「原文」的是卡面 OCR 直出事实，与标签冲突时以原文为准）\n"
-                f"{_fmt_augments(kb, hero)}",
-                f"数据版本：{data_version or kb.dd_version}",
-                "请输出 ChampionContext JSON。",
-            ])
+                cand_title + "\n" + aug_body,
+            ]
+            # 《套路参考》块（铁律 6 约束其用法）：空串时不入 blocks——
+            # 无缓存用户 prompt 与接入前逐字节一致，不追加任何字节。
+            if strat_block:
+                blocks.append(strat_block)
+            blocks.append(f"数据版本：{data_version or kb.dd_version}")
+            blocks.append("请输出 ChampionContext JSON。")
+            user = "\n\n".join(blocks)
             if attempt and last_err is not None:
                 user += (f"\n\n注意：上一次输出未通过校验（{last_err}）。"
                          "请严格按 schema 输出，名字必须逐字取自名单。")
             text, meta = client.chat(SYSTEM_PROMPT, user, max_tokens=2000,
                              purpose="ctx")
             data = validate_and_clean(parse_json(text), kb, hero)
-            return ChampionContext(data, hero, source="ai", meta=meta)
+            return ChampionContext(data, hero, source="ai", meta=meta, kb=kb)
         except (LLMError, AttributeError, TypeError) as e:
             # LLMError=质量链契约异常（client.chat 已把网络/SDK 失败收敛为其，
             # parse_json/validate_and_clean 亦只 raise 它）；AttributeError/
@@ -471,7 +599,8 @@ def generate(kb, rules, client, hero: str, ally: list, enemy: list,
             last_err = e
     print(f"[WARN] System2 降级规则版 Context: {last_err}")
     return ChampionContext(rule_context(kb, hero, rules, ally=ally, enemy=enemy),
-                           hero, source="rule", meta={"error": str(last_err)[:120]})
+                           hero, source="rule",
+                           meta={"error": str(last_err)[:120]}, kb=kb)
 
 
 class ContextCache:

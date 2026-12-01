@@ -45,8 +45,10 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+from hexa.core.fit_text import format_fit_line
 from hexa.ui.review import (format_ledger, format_review,
                             latest_review_path, load_review)
+from hexa.ui.widgets import PageNav, page_heading, stat_tile
 from hexa.ui.theme import (GRADES, Metrics, PENDING_WAIT, Palette, Theme, Type,
                            card_frame, grade_badge, ledger_line, retint_badge,
                            stage_color, strip_emoji, version_label)
@@ -95,144 +97,80 @@ class MainWindow:
         P = Palette
         ver = version_label()
         self.root.title(f"HexARAMHelper 海克斯大乱斗助手 {ver}")
-        # 默认尺寸按内容校准（双栏案：横向 1040 / 纵向 ~780 装得下满载
-        # 内容），minsize 只防窗口被缩到两栏都放不下的程度
-        self.root.minsize(880, 620)
+        self.root.minsize(960, 640)
         Theme.style_root(self.root)
 
         outer = ttk.Frame(self.root)
-        outer.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        outer.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
 
-        # ── 底部固定区：状态底栏 + 日志卡 ────────────────────────────
-        # pack 顺序 = 腔体分配顺序：先 pack(BOTTOM) 占住底边，剩下的腔体
-        # 留给上方内容区（expand 归它）。日志在画布外、自带滚动，不与画布
-        # 抢滚轮（祖籍过滤见 _on_wheel）。
-        bottom = tk.Frame(outer, bg=P["bg"])
-        bottom.pack(side=tk.BOTTOM, fill=tk.X)
-
-        # 状态底栏（薄一行）：手动英雄兜底 | 数据新鲜度 | 刷新数据 | AI 仪表
-        # 20261021 双栏案：手动设英雄从独立行挪进底栏——它是兜底功能，
-        # 视觉降权更合理，且腾出一行纵向（1080p 屏只有 ~990px 可用，
-        # 满载内容要压进这个数才能一屏看全、滚动条不出现）。
-        footer = tk.Frame(bottom, bg=P["bg"])
-        footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
-
-        manual = tk.Frame(footer, bg=P["bg"])
-        manual.pack(side=tk.LEFT, padx=(0, Metrics["gap_l"]))
-        tk.Label(manual, text="手动英雄", font=(Theme.FAMILY, Type["small"]),
-                 bg=P["bg"], fg=P["text_mute"]).pack(side=tk.LEFT)
-        self.ent_hero = ttk.Entry(manual, width=12)
-        self.ent_hero.pack(side=tk.LEFT, padx=4)
-        ttk.Button(manual, text="设置", width=4,
-                   command=self._on_manual_hero).pack(side=tk.LEFT)
-        self.lbl_manual_hint = tk.Label(manual, text="",
-                                        font=(Theme.FAMILY, Type["small"]),
-                                        bg=P["bg"], fg=P["text_mute"])
-        self.lbl_manual_hint.pack(side=tk.LEFT, padx=6)
-
-        self.lbl_fresh = tk.Label(footer, text="数据版本: -", bg=P["bg"],
-                                  fg=P["text_mute"], justify=tk.LEFT,
-                                  anchor=tk.W, font=(Theme.FAMILY, Type["small"]),
-                                  wraplength=260)
-        self.lbl_fresh.pack(side=tk.LEFT, fill=tk.X, expand=True,
-                            padx=(Metrics["gap_l"], 0))
-        self.lbl_engine = tk.Label(footer, text="AI: -", bg=P["bg"],
-                                   fg=P["text_mute"], justify=tk.RIGHT,
-                                   anchor=tk.E, font=(Theme.FAMILY, Type["small"]),
-                                   wraplength=300)
+        # ── 顶部状态栏：身份与全局动作 ──────────────────────────────
+        header = tk.Frame(outer, bg=P["bg"])
+        header.pack(fill=tk.X)
+        self.lbl_stage = tk.Label(header, text="待机",
+                                  font=(Theme.FAMILY, Type["small"], "bold"),
+                                  bg=P["surface_inset"], fg=P["text_mute"],
+                                  padx=8, pady=3)
+        self.lbl_stage.pack(side=tk.LEFT)
+        self.lbl_hero = tk.Label(header, text="英雄: -", font=Theme.FONT_BOLD,
+                                 bg=P["bg"], fg=P["text"])
+        self.lbl_hero.pack(side=tk.LEFT, padx=(10, 0))
+        self.lbl_engine = tk.Label(header, text="AI: -",
+                                   font=(Theme.FAMILY, Type["small"]),
+                                   bg=P["bg"], fg=P["text_mute"], anchor="e")
         self.lbl_engine.pack(side=tk.RIGHT)
         if self.on_refresh_data:
-            self._refresh_btn = ttk.Button(footer, text="刷新数据", width=8,
+            self._refresh_btn = ttk.Button(header, text="刷新数据", width=8,
                                            command=self._on_refresh_data)
             self._refresh_btn.pack(side=tk.RIGHT, padx=(0, 8))
-        self._wrap_in(footer, self.lbl_fresh, 1.0)
-        self._wrap_in(footer, self.lbl_engine, 1.0)
+        if self.on_calibrate:
+            ttk.Button(header, text="开始标定",
+                       command=self.on_calibrate).pack(side=tk.RIGHT, padx=(0, 8))
+        if self.on_open_settings:
+            ttk.Button(header, text="设置",
+                       command=self.on_open_settings).pack(side=tk.RIGHT, padx=(0, 8))
+        tk.Label(header, text=ver, font=(Theme.FAMILY, Type["small"]),
+                 bg=P["bg"], fg=P["text_mute"]).pack(side=tk.RIGHT, padx=(0, 10))
 
-        # 日志：自建 Text + ttk 滚动条，不用 scrolledtext.ScrolledText。
-        # 原因（本 Python 3.12 的 ScrolledText 是 **Text 子类**：Text 挂在内层
-        # frame 上却没被 pack，frame 保持 Tk 默认浅底 → 日志区右侧/下方露白，
-        # 实机出图才看出来（2026-09-30）；且它的滚动条是经典 tk.Scrollbar，
-        # 吃不到 theme 注册的深色 TScrollbar（旧版那个亮灰滚动条就是这么来的）。
-        logcard = card_frame(bottom, title="日志",
-                             pack=dict(side=tk.TOP, fill=tk.X, pady=(8, 0)))
-        log_body = tk.Frame(logcard, bg=P["surface_inset"])
-        log_body.pack(fill=tk.BOTH, expand=True)
-        self.txt_log = tk.Text(
-            log_body, height=3, bg=P["surface_inset"], fg=P["text_dim"],
-            font=Theme.FONT_MONO, relief=tk.FLAT, highlightthickness=0, bd=0,
-            insertbackground=P["accent"], state=tk.DISABLED, wrap=tk.WORD,
-            padx=7, pady=5)
-        self.txt_log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        log_bar = ttk.Scrollbar(log_body, orient=tk.VERTICAL,
-                                command=self.txt_log.yview)
-        log_bar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.txt_log.config(yscrollcommand=log_bar.set)
+        # ── 页面导航 ────────────────────────────────────────────────
+        self.nav = PageNav(outer, [("game", "本局"), ("review", "复盘"),
+                                   ("data", "数据")], self._show_page)
+        self.nav.frame.pack(fill=tk.X, pady=(8, 4))
+        tk.Frame(outer, height=1, bg=P["line"]).pack(fill=tk.X)
 
-        # ── 内容区：画布 + 右侧滚动条槽（按需显隐） ──────────────────
-        # 画布保留为「溢出兜底」：窗口被手动缩到很小、或账本/成型度行数暴涨
-        # 时，内容不被裁掉而是可滚到（老版把后 pack 的卡片整张 unmap，
-        # 够不着也看不见）。滚动条不再常驻：装得下就藏起来（用户口径：主
-        # 页面不要滚动条），且它住在**固定宽度的右侧槽**里 → 显隐不改画布
-        # 宽度，不会引发 wraplength 连锁重排抖动。
+        # ── 内容区：单画布承载当前页，页面切换不重建控件 ──────────────
         gutter = tk.Frame(outer, bg=P["bg"], width=SCROLL_GUTTER)
         gutter.pack_propagate(False)
         gutter.pack(side=tk.RIGHT, fill=tk.Y)
         self.scroll = ttk.Scrollbar(gutter, orient=tk.VERTICAL,
-                                     style="Slim.Vertical.TScrollbar")
-
+                                    style="Slim.Vertical.TScrollbar")
         area = tk.Frame(outer, bg=P["bg"])
         area.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        canvas = tk.Canvas(area, bg=P["bg"], highlightthickness=0, bd=0)
-        canvas.pack(fill=tk.BOTH, expand=True)
-        self.canvas = canvas
-        self.scroll.config(command=canvas.yview)
-        canvas.config(yscrollcommand=self.scroll.set)
-        # 卡片叠容器沿用 main 命名：下方全部卡片/行的父容器引用逐字不动，
-        # 滚动外壳只是包在它外面的新增一层
-        main = tk.Frame(canvas, bg=P["bg"])
-        self.main = main            # 供 _fit_window 量内容高
-        self.bottom = bottom        # 供 _fit_window 算窗口目标高
-        self._canvas_item = canvas.create_window((0, 0), window=main,
-                                                 anchor="nw")
-        # 画布宽变（拉窗）→ 内层 frame 跟宽，卡片只纵滚不横滚
-        canvas.bind("<Configure>", self._on_canvas_resize)
-        # 内层 frame 宽高变（wraplength 重排/卡片文本增删）→ 刷 scrollregion
+        self.canvas = tk.Canvas(area, bg=P["bg"], highlightthickness=0, bd=0)
+        self.canvas.pack(fill=tk.BOTH, expand=True)
+        self.scroll.config(command=self.canvas.yview)
+        self.canvas.config(yscrollcommand=self.scroll.set)
+        main = tk.Frame(self.canvas, bg=P["bg"])
+        self.main = main
+        self._canvas_item = self.canvas.create_window((0, 0), window=main,
+                                                      anchor="nw")
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
         main.bind("<Configure>", self._on_resize)
-        # 滚轮事件递给指针下的具体控件（多为卡内 label/frame），不会沿几何
-        # 父链冒泡到画布，只能全局绑定后按祖籍过滤；日志卡在画布外有自己的
-        # 滚动（Text 类绑定），祖籍不是画布时不抢
-        canvas.bind_all("<MouseWheel>", self._on_wheel)
+        self.canvas.bind_all("<MouseWheel>", self._on_wheel)
 
-        # 状态行：阶段色片 + 英雄（路线已删，见模块 docstring）
-        status = tk.Frame(main, bg=P["bg"])
-        status.pack(fill=tk.X)
-        self.lbl_stage = tk.Label(status, text="待机", font=Theme.FONT_BOLD,
-                                  bg=P["surface_inset"], fg=P["text_mute"],
-                                  padx=7, pady=2)
-        self.lbl_stage.pack(side=tk.LEFT)
-        self.lbl_hero = tk.Label(status, text="英雄: -", font=Theme.FONT,
-                                 bg=P["bg"], fg=P["text_dim"])
-        self.lbl_hero.pack(side=tk.LEFT, padx=(10, 0))
-        # 版本角标：先 pack(RIGHT) 才会落在最右，按钮随后 pack(RIGHT) 排它左侧
-        tk.Label(status, text=ver, font=(Theme.FAMILY, Type["small"]),
-                 bg=P["bg"], fg=P["text_mute"]).pack(side=tk.RIGHT)
-        if self.on_open_settings:
-            ttk.Button(status, text="⚙ 设置", command=self.on_open_settings
-                       ).pack(side=tk.RIGHT)
-        if self.on_calibrate:
-            ttk.Button(status, text="开始标定", command=self.on_calibrate
-                       ).pack(side=tk.RIGHT, padx=(0, 8))
-        tk.Frame(status, height=1, bg=P["line"]).pack(fill=tk.X, pady=(6, 0))
+        self.pages = {key: tk.Frame(main, bg=P["bg"])
+                      for key in ("game", "review", "data")}
+        self._active_page = "game"
+        game = self.pages["game"]
+        review = self.pages["review"]
+        data = self.pages["data"]
+        page_heading(game, "本局", "先看现在怎么打，再看可选玩法")
+        page_heading(review, "复盘", "最近一局的事实与采纳对账")
+        page_heading(data, "数据", "版本翻译器的底层资产状态")
 
-        # 手动输英雄兜底行已挪进底部状态栏（见底栏构建处）——20261021 双栏
-        # 案为纵向空间让位；功能与接线一字未改。
-
-        # 阵容卡片（满宽，单行：己方 | 敌方）——双栏案压缩纵向：两支队伍
-        # 挤在一行（1007px 内 5 个名字放得下），省下的高度给内容更密的
-        # 主体双栏（1080p 屏只有 ~990px 可用，满载内容必须压进这个数）
-        teams = card_frame(main, pack=dict(fill=tk.X, pady=(8, 0)))
+        # ── 本局页：主建议 → 海克斯时刻 → 语境/盘点 ──────────────────
+        teams = card_frame(game, pack=dict(fill=tk.X))
         team_row = tk.Frame(teams, bg=P["surface"])
-        team_row.pack(anchor=tk.W, fill=tk.X)
+        team_row.pack(anchor="w", fill=tk.X)
         tk.Label(team_row, text="己方", font=(Theme.FAMILY, Type["small"]),
                  bg=P["surface"], fg=P["text_mute"]).pack(side=tk.LEFT)
         self.lbl_ally = tk.Label(team_row, text="-", font=Theme.FONT,
@@ -249,89 +187,155 @@ class MainWindow:
         self._wrap_in(team_row, self.lbl_ally, 0.45)
         self._wrap_in(team_row, self.lbl_enemy, 0.45)
 
-        # 上局账本（20261013 回顾面板案；N4 20261019 升级本局账本一屏）：
-        # 复盘 JSON 局终落盘早已存在（game_state._write_review_log →
-        # log/games/），此前玩家看不到。只读渲染最近一份：format_review
-        # 摘要 + format_ledger 采纳对账（出门装听劝/海克斯轮次/出装采纳/
-        # 胜负 KDA，纯事实对账）。缺文件/缺字段一律占位不炸（渲染链断链
-        # 会让全部卡片冻结，见 _poll_ui 注释）。内容静态：目录扫描 15s
-        # 限频、(路径, mtime) 变化才重建（台账同款缓存惯例）。
-        #
-        # 20261021 双栏案：改成**满宽行**并 pack 在双栏主体之前 → 落在腔体
-        # 底边（账本是对账信息，铺满一行读起来不折行、不占纵向空间）。
-        self.card_review = self._card(main, "上局账本",
-                                      note="log/games 最近一份 · 采纳对账",
-                                      pack=dict(fill=tk.X, side=tk.BOTTOM,
-                                                pady=(8, 0)),
-                                      # 账本是对账明细（8~12 行），用小字排：
-                                      # 1080p 屏只有 ~990px 可用，正文密度
-                                      # 直接决定主页面能不能一屏装下
+        self.card_suggest = self._card(game, "现在怎么打", rail="accent",
+                                       note="当前主建议",
+                                       font=(Theme.FAMILY, Type["body"]))
+        self._build_ranks_card(game)
+
+        body = tk.Frame(game, bg=P["bg"])
+        body.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
+        body.grid_columnconfigure(0, weight=1, uniform="cols")
+        body.grid_columnconfigure(1, weight=1, uniform="cols")
+        col_l = tk.Frame(body, bg=P["bg"])
+        col_l.grid(row=0, column=0, sticky="nsew")
+        col_r = tk.Frame(body, bg=P["bg"])
+        col_r.grid(row=0, column=1, sticky="nsew",
+                   padx=(Metrics["gap_m"], 0))
+        self.card_threat = self._card(col_l, "敌方威胁")
+        self.card_forecast = self._card(col_l, "替换预告")
+        self.card_coach = self._card(col_l, "军师提示")
+
+        ledger = card_frame(col_r, title="海克斯台账", note="点名字撤销纠错",
+                            pack=dict(fill=tk.X))
+        self.ledger_box = tk.Frame(ledger, bg=P["surface"])
+        self.ledger_box.pack(anchor="w", fill=tk.X, pady=(4, 0))
+        bp = card_frame(col_r, title="成型度对比", note="传说件 x/6 · 装备估值",
+                        pack=dict(fill=tk.X, pady=(8, 0)))
+        self.bp_box = tk.Frame(bp, bg=P["surface"])
+        self.bp_box.pack(anchor="w", fill=tk.X, pady=(4, 0))
+
+        # ── 复盘页 ──────────────────────────────────────────────────
+        self.card_review = self._card(review, "上局账本",
+                                      note="结果 / 听劝 / 采纳 / 海克斯台账",
                                       font=(Theme.FAMILY, Type["small"]))
         self.card_review.config(
             text="-（完成一局后自动显示：结果/听劝/采纳/海克斯台账/终局出装）",
             fg=P["text_mute"])
 
-        # ── 主体双栏（20261021 双栏仪表盘案）────────────────────────
-        # 左栏 = 局内要盯的（主输出 → 威胁 → 替换预告 → 军师）；
-        # 右栏 = 盘点类（海克斯时刻评级 → 台账 → 成型度对比）。
-        # 两栏等宽（uniform）——左栏文字多、右栏是表，宽度差会让表挤成两行。
-        body = tk.Frame(main, bg=P["bg"])
-        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        body.grid_columnconfigure(0, weight=1, uniform="cols")
-        body.grid_columnconfigure(1, weight=1, uniform="cols")
-        body.grid_rowconfigure(0, weight=1)
-        col_l = tk.Frame(body, bg=P["bg"])
-        col_l.grid(row=0, column=0, sticky="nsew")
-        col_r = tk.Frame(body, bg=P["bg"])
-        col_r.grid(row=0, column=1, sticky="nsew", padx=(Metrics["gap_m"], 0))
+        # ── 数据页 ──────────────────────────────────────────────────
+        tiles = tk.Frame(data, bg=P["bg"])
+        tiles.pack(fill=tk.X)
+        for col in range(3):
+            tiles.grid_columnconfigure(col, weight=1, uniform="data")
+        self.data_tiles = {}
+        for col, (key, label) in enumerate((
+                ("dd", "DD 装备库"), ("builds", "OP.GG builds"),
+                ("prior", "英雄先验"))):
+            inner, value = stat_tile(tiles, label)
+            inner.grid(row=0, column=col, sticky="ew",
+                       padx=(0, Metrics["gap_m"]) if col < 2 else 0)
+            self.data_tiles[key] = value
+        strategy_box = card_frame(data, title="套路缓存",
+                                  note="可选数据源 · 仅本地缓存",
+                                  pack=dict(fill=tk.X, pady=(8, 0)))
+        self.lbl_data_strategy = tk.Label(
+            strategy_box, text="-", font=Theme.FONT, bg=P["surface"],
+            fg=P["text_dim"], justify=tk.LEFT, anchor="w")
+        self.lbl_data_strategy.pack(anchor="w", fill=tk.X)
+        self._wrap_in(strategy_box, self.lbl_data_strategy, 1.0,
+                      inset=Metrics["pad_card"] * 2)
+        self.lbl_data_detail = tk.Label(
+            data, text="", font=(Theme.FAMILY, Type["small"]), bg=P["bg"],
+            fg=P["text_mute"], justify=tk.LEFT, anchor="w")
+        self.lbl_data_detail.pack(fill=tk.X, pady=(8, 0))
 
-        # 左栏：当前建议挂强调左轨（主输出），其余保持中性
-        self.card_suggest = self._card(col_l, "当前建议", rail="accent",
-                                       note="主输出")
-        self.card_threat = self._card(col_l, "敌方威胁画像")
-        self.card_forecast = self._card(col_l, "满装替换预告")
-        self.card_coach = self._card(col_l, "军师提示（最近 3 条）")
+        # ── 底部：可展开日志 + 低频状态栏 ────────────────────────────
+        bottom = tk.Frame(outer, bg=P["bg"])
+        bottom.pack(side=tk.BOTTOM, fill=tk.X)
+        self.bottom = bottom
+        log_head = tk.Frame(bottom, bg=P["bg"])
+        log_head.pack(fill=tk.X, pady=(6, 0))
+        self._log_btn = ttk.Button(log_head, text="展开日志", width=10,
+                                   command=self._toggle_log)
+        self._log_btn.pack(side=tk.LEFT)
+        self.lbl_fresh = tk.Label(log_head, text="数据版本: -", bg=P["bg"],
+                                  fg=P["text_mute"], justify=tk.LEFT,
+                                  anchor="w", font=(Theme.FAMILY, Type["small"]))
+        self.lbl_fresh.pack(side=tk.LEFT, fill=tk.X, expand=True,
+                            padx=(Metrics["gap_l"], 0))
+        self._wrap_in(log_head, self.lbl_fresh, 1.0)
+        self.log_card = card_frame(bottom, title="运行日志",
+                                   pack=dict(fill=tk.X, pady=(6, 0)))
+        self.log_outer = self.log_card.master
+        log_body = tk.Frame(self.log_card, bg=P["surface_inset"])
+        log_body.pack(fill=tk.BOTH, expand=True)
+        self.txt_log = tk.Text(
+            log_body, height=4, bg=P["surface_inset"], fg=P["text_dim"],
+            font=Theme.FONT_MONO, relief=tk.FLAT, highlightthickness=0, bd=0,
+            insertbackground=P["accent"], state=tk.DISABLED, wrap=tk.WORD,
+            padx=7, pady=5)
+        self.txt_log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        log_bar = ttk.Scrollbar(log_body, orient=tk.VERTICAL,
+                                command=self.txt_log.yview)
+        log_bar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.txt_log.config(yscrollcommand=log_bar.set)
+        self._log_shown = False
+        self.log_outer.pack_forget()
 
-        # 右栏：海克斯时刻评级 → 海克斯台账(纠错) → 成型度对比
-        self._build_ranks_card(col_r)
+        footer = tk.Frame(bottom, bg=P["bg"])
+        footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        self.footer = footer
+        manual = tk.Frame(footer, bg=P["bg"])
+        manual.pack(side=tk.LEFT)
+        tk.Label(manual, text="手动英雄", font=(Theme.FAMILY, Type["small"]),
+                 bg=P["bg"], fg=P["text_mute"]).pack(side=tk.LEFT)
+        self.ent_hero = ttk.Entry(manual, width=12)
+        self.ent_hero.pack(side=tk.LEFT, padx=4)
+        ttk.Button(manual, text="设置", width=4,
+                   command=self._on_manual_hero).pack(side=tk.LEFT)
+        self.lbl_manual_hint = tk.Label(manual, text="",
+                                        font=(Theme.FAMILY, Type["small"]),
+                                        bg=P["bg"], fg=P["text_mute"])
+        self.lbl_manual_hint.pack(side=tk.LEFT, padx=6)
+        tk.Label(footer, text="F9 撤销最近海克斯 · F10 显隐 overlay",
+                 font=(Theme.FAMILY, Type["small"]), bg=P["bg"],
+                 fg=P["text_mute"]).pack(side=tk.RIGHT)
 
-        ledger = card_frame(col_r, title="海克斯台账", note="点名字撤销纠错",
-                            pack=dict(fill=tk.X, pady=(8, 0)))
-        self.ledger_box = tk.Frame(ledger, bg=P["surface"])
-        self.ledger_box.pack(anchor=tk.W, fill=tk.X, pady=(4, 0))
-
-        # 成型度对比（v4.6）：敌我十人六神装进度（传说件 x/6 + 装备估值）
-        bp = card_frame(col_r, title="成型度对比", note="传说件 x/6 · 装备估值",
-                        pack=dict(fill=tk.X, pady=(8, 0)))
-        self.bp_box = tk.Frame(bp, bg=P["surface"])
-        self.bp_box.pack(anchor=tk.W, fill=tk.X, pady=(4, 0))
-
-        # 构建完按实际内容请求高度校准默认窗口（后续面板扩展自动适配，不低于兜底值）
-        #
-        # 2026-09-30：一度把高度夹到「屏高-80」，结果在 1080p 上更糟——内容
-        # 需 ~1120px、窗口 1000px 时 pack 会把**最后 pack 的卡片压成 0 高度**
-        # （海克斯台账/评级整张卡不可见且够不着）。旧公式让窗口略微超屏，
-        # 代价只是日志底部几十像素在屏外（可拖动/缩放），明显更优，故保留原样。
-        #
-        # 画布不向 packer 上报卡片叠的内容高（超出部分被裁进滚动区），校准前
-        # 先把画布请求高顶到卡片叠所需高：初始窗口仍按整卡叠+日志校准；滚动
-        # 只在窗口被屏幕夹小/手动缩小或运行期内容长高（上局账本一屏整段
-        # +数百 px，本窗高构建后不再跟随）时接管。
+        # 构建期几何校准：先挂当前页，再量真实内容高度；超屏交给画布滚动。
+        self._show_page("game")
         self.root.update_idletasks()
         self.canvas.config(height=main.winfo_reqheight())
         self.root.update_idletasks()
-        # 20261021 双栏案：横向固定 1040（两栏并排的舒适区，1080p 放得下），
-        # 纵向按内容校准后夹进屏幕工作区——**不再超屏**（旧版靠"窗口略超
-        # 屏"硬扛内容，代价是日志底部落到屏外）。装不下的部分由画布 +
-        # 按需滚动条兜底（老版会把后 pack 的卡片整张 unmap，够不着）。
-        w = min(WIN_W, max(880, self.root.winfo_screenwidth() - 60))
+        w = min(WIN_W, max(960, self.root.winfo_screenwidth() - 60))
         h = max(MIN_H, self.root.winfo_reqheight())
         h = min(h, max(MIN_H, self.root.winfo_screenheight() - 90))
-        # 目标宽度存一份：窗口未映射时 winfo_width() 返回 1，直接拿它改
-        # 几何会把宽度写成 1（被 minsize 兜成 880，两栏被压扁）
         self._win_w = w
         self.root.geometry(f"{w}x{h}")
         self._sync_scroll()
+
+    def _show_page(self, key):
+        if key not in self.pages:
+            return
+        self._active_page = key
+        for name, page in self.pages.items():
+            if name == key:
+                page.pack(fill=tk.BOTH, expand=True)
+            else:
+                page.pack_forget()
+        self.nav.select(key)
+        self.canvas.yview_moveto(0)
+        self.root.after_idle(self._sync_scroll)
+
+    def _toggle_log(self):
+        self._log_shown = not self._log_shown
+        if self._log_shown:
+            self.log_outer.pack(side=tk.TOP, fill=tk.X, pady=(6, 0),
+                                before=self.footer)
+            self._log_btn.config(text="收起日志")
+        else:
+            self.log_outer.pack_forget()
+            self._log_btn.config(text="展开日志")
+        self.root.after_idle(self._sync_scroll)
 
     def _card(self, parent, title, rail=None, note=None, pack=None, font=None):
         """带标题轨的卡片，返回正文标签（调用点仍只 config(text=...)）"""
@@ -468,6 +472,13 @@ class MainWindow:
             reason.pack(side=tk.LEFT, padx=(6, 0))
             self.ranks_rows.append({"row": row, "badge": badge, "name": name,
                                     "reason": reason, "shown": False})
+        self.ranks_fit = tk.Label(box, text="",
+                                  font=(Theme.FAMILY, Type["small"]),
+                                  bg=P["surface"], fg=P["text_dim"],
+                                  justify=tk.LEFT, anchor="w", wraplength=420)
+        self.ranks_fit.pack(anchor="w", fill=tk.X, pady=(4, 0))
+        self.ranks_fit.pack_forget()
+        self._wrap_in(box, self.ranks_fit, 1.0, inset=Metrics["pad_card"] * 2)
 
     # ── 交互 ──────────────────────────────────────────────────────
 
@@ -546,7 +557,8 @@ class MainWindow:
             self._render_ledger(state["augments"])
             self._render_build_progress(state.get('build_progress'))
             self._render_ranks(state.get('card_ranks') or [],
-                               bool(state.get('card_ranks_pending')))
+                               bool(state.get('card_ranks_pending')),
+                               state.get('card_fit'))
             self._render_freshness(state)
             self._render_engine(state.get('engine') or {},
                                 state.get('kda_alerts_used'),
@@ -660,7 +672,7 @@ class MainWindow:
         self.bp_box.grid_columnconfigure(0, weight=1)
         self.bp_box.grid_columnconfigure(1, weight=1)
 
-    def _render_ranks(self, ranks, pending=False):
+    def _render_ranks(self, ranks, pending=False, fit=None):
         """海克斯时刻评级：15px 档位徽章 + 卡名 + 理由（逐行独立着色，同 overlay）
 
         行控件一次性建好、每帧只 config（destroy/recreate 会闪烁，同台账惯例）。
@@ -683,10 +695,16 @@ class MainWindow:
             if not w["shown"]:
                 w["row"].pack(anchor=tk.W, fill=tk.X, pady=2)
                 w["shown"] = True
-        if ranks and not self.ranks_hint.winfo_ismapped():
+        if ranks and self.ranks_hint.winfo_ismapped():
             self.ranks_hint.pack_forget()
         elif not ranks and not self.ranks_hint.winfo_ismapped():
             self.ranks_hint.pack(anchor=tk.W)
+        fit_text = "" if pending else strip_emoji(format_fit_line(fit))
+        if fit_text:
+            self.ranks_fit.config(text=fit_text)
+            self.ranks_fit.pack(anchor="w", fill=tk.X, pady=(4, 0))
+        else:
+            self.ranks_fit.pack_forget()
 
     def _render_engine(self, st, kda_used=None, kda_limit=None):
         """AI 仪表行：模式/调用次数/费用/上下文 + 起飞提示计数（P3 杂项：
@@ -753,13 +771,34 @@ class MainWindow:
         P = Palette
         info = self.session.data_freshness()
         age = info["age_days"]
-        if age is None:
-            txt, color = f"数据版本: {info['dd_version'] or '-'} | 抓取日期: 未知", P["warning"]
+        prior_stale = age is None or age > 7
+        prior_txt = ("未知" if info.get("date") in (None, "-")
+                     else f"{info['date']}（{age} 天前）")
+        self.data_tiles["dd"].config(text=info.get("dd_version") or "-")
+        self.data_tiles["builds"].config(
+            text=info.get("builds_patch") or "-",
+            fg=P["warning"] if not info.get("builds_patch") else P["text"])
+        self.data_tiles["prior"].config(
+            text=prior_txt, fg=P["warning"] if prior_stale else P["text"])
+        strat_age = info.get("strategies_age")
+        strat_available = bool(info.get("strategies_available"))
+        strat_stale = strat_available and (strat_age is None or strat_age > 7)
+        if strat_available:
+            strat_txt = (f"已缓存 {info.get('strategies_date')}"
+                         f"（{strat_age} 天前）")
+            strat_color = P["warning"] if strat_stale else P["success"]
         else:
-            txt = (f"数据版本: {info['dd_version'] or '-'} | "
-                   f"抓取日期: {info['date']}（{age} 天前）")
-            color = P["warning"] if age > 7 else P["text_mute"]
-        self.lbl_fresh.config(text=txt, fg=color)
+            strat_txt = "未配置或尚未抓取（不影响规则推荐与 AI 主链）"
+            strat_color = P["text_mute"]
+        self.lbl_data_strategy.config(text=strat_txt, fg=strat_color)
+        self.lbl_data_detail.config(text=(
+            f"OP.GG 抓取日期：{info.get('builds_date') or '未知'}　"
+            f"英雄先验：{len(self.session.kb.hero_augments)} 名　"
+            f"海克斯白名单：{len(self.session.kb.augment_names)} 名"))
+        compact = (f"数据版本: {info.get('dd_version') or '-'} | "
+                   f"英雄先验抓取: {prior_txt}")
+        self.lbl_fresh.config(
+            text=compact, fg=P["warning"] if prior_stale else P["text_mute"])
 
     def _poll_log(self):
         try:

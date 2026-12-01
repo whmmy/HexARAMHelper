@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from hexa.ai import engine as engine_mod
 from hexa.ai.engine import KIND_CTX, KIND_NEXT, KIND_OPENING, KIND_RANKS
 from hexa.config import BASE_DIR
+from hexa.core.fit_text import format_fit_line
 from hexa.core.rules_engine import (LEGENDARY_GOLD, Candidate, SwapCandidate,
                                     is_full_build)
 
@@ -51,13 +52,17 @@ def _norm_concl(text) -> str:
     return re.sub(r"\d+", "N", str(text or "")).strip()
 
 
-def _render_card_ranks(ranks: list) -> str:
+def _render_card_ranks(ranks: list, fit: dict = None) -> str:
     """海克斯三选档位 → 复盘历史文本（与 overlay 档位行同构：
-    ①②③ 名（档）—— 理由）。"""
+    ①②③ 名（档）—— 理由；套路行由 core.fit_text 统一渲染，默认参数
+    保证既有调用（规则基准入史）不变）。"""
     rows = []
     for i, r in enumerate((ranks or [])[:3]):
         rows.append(f"{'①②③'[i]} {r.get('name', '?')}"
                     f"（{r.get('grade', '?')}）—— {r.get('reason', '')}")
+    fit_text = format_fit_line(fit)
+    if fit_text:
+        rows.append(fit_text)
     return "\n".join(rows)
 
 
@@ -252,6 +257,10 @@ class GameSession:
             self._card_serial = 0         # 海克斯时刻评级序号
             self.card_ranks = []          # 当前海克斯三卡片评级 [{name,grade,reason}]
             self.card_ranks_pending = False  # AI 评级精修在途（UI 先显卡名后放评级）
+            # 贴合套路（套路接入案 20261130）：AI 评级回包携带的最贴合套路
+            # {"name": 名, "augments": [必选组海克斯]}；与 card_ranks 同轮
+            # 生命周期（新一轮先清、失败置 None）
+            self.card_fit = None
             # 海克斯识别状态（overlay 状态标识数据源：多局零识别成功曾无从判断）
             self.hex_active = False       # 三选一界面在屏（detector 回调）
             self.hex_recognized = False   # 本轮三卡已稳定识别（on_cards 已发射）
@@ -875,6 +884,7 @@ class GameSession:
             if serial == self._card_serial:
                 self.card_ranks = ranks
                 self.card_ranks_pending = ai_pending
+                self.card_fit = None   # 新一轮卡片先清贴合套路，等 AI 回包
                 # N2 复盘分层案 20261019：规则基准即刻入决策桶（KIND_RANKS
                 # 精修结论有变时再记一条）——每轮"给了什么档位"此前完全不
                 # 进 history，10 局复盘 card_ranks 全集为空
@@ -890,6 +900,7 @@ class GameSession:
         with self._lock:
             self.card_ranks = []
             self.card_ranks_pending = False
+            self.card_fit = None
 
     # ── 海克斯界面识别状态（detector on_state / reroll 回调） ──────
 
@@ -903,6 +914,7 @@ class GameSession:
                 self.hex_picked = None
                 self.hex_last = ""
                 self.card_ranks_pending = False   # 新一轮：等待态随轮复位
+                self.card_fit = None              # 新一轮：贴合套路随轮复位
             else:
                 self.hex_active = False
                 self.hex_last = ("上轮: 识别成功 ✓" if self.hex_recognized
@@ -915,6 +927,7 @@ class GameSession:
                 self.hex_recognized = False
                 self.hex_picked = None
                 self.card_ranks_pending = False   # 旧轮等待态一并作废
+                self.card_fit = None              # 旧轮贴合套路一并作废
 
     # ── 出门装两分支状态机（v4.1 §2：先海克斯后出门装） ────────────
 
@@ -1251,15 +1264,28 @@ class GameSession:
                 ctx_refresh = bool(in_next_mode
                                    and not self._is_full_build())
             elif kind == KIND_RANKS:
+                # 回包归一（套路接入案 20261130）：dict = 新口径 {ranks, fit}
+                # （fit 为贴合套路或 None）；list = 旧口径兼容；其它（None
+                # 失败/空结果信号）按双 None 处理，只清等待态
+                if isinstance(payload, dict):
+                    ranks, fit = payload.get("ranks"), payload.get("fit")
+                elif isinstance(payload, list):
+                    ranks, fit = payload, None
+                else:
+                    ranks, fit = None, None
                 if serial == self._card_serial:
-                    if payload and card_ranks_fingerprint(payload) != \
+                    if ranks and card_ranks_fingerprint(ranks) != \
                             card_ranks_fingerprint(self.card_ranks):
                         # 结论有变才覆盖入史（N3 同结论精修不重写；N2 三选
                         # 档位进决策桶——每轮"给了什么档位"此前一条不留）
-                        self.card_ranks = payload
+                        self.card_ranks = ranks
                         self._append_history("card_ranks",
-                                             _render_card_ranks(payload))
-                        self._log("card_ranks_ai", str(len(payload)))
+                                             _render_card_ranks(ranks, fit))
+                        self._log("card_ranks_ai", str(len(ranks)))
+                    # 贴合套路随 AI 回包直达（套路接入案 20261130）：serial
+                    # 匹配即刷新（同结论精修评级不重写，但贴合套路名仍可能
+                    # 变）；失败/None 回包置 None——无 AI 评级就没有贴合面
+                    self.card_fit = fit
                     # None（精修失败/空结果信号）同样清等待态：规则基准
                     # 即为最终展示，"AI 评级中"不能永久滞留
                     self.card_ranks_pending = False
@@ -1733,12 +1759,24 @@ class GameSession:
         import datetime
         info = {"dd_version": self.kb.dd_version, "date": "-",
                 "age_days": None, "builds_patch": self.kb.builds_patch,
-                "builds_date": self.kb.builds_fetched}
+                "builds_date": self.kb.builds_fetched,
+                "strategies_date": None, "strategies_age": None,
+                "strategies_available": False}
         try:
             mtime = self.kb.data_dir.joinpath("hero_augments.csv").stat().st_mtime
             d = datetime.date.fromtimestamp(mtime)
             info["date"] = d.isoformat()
             info["age_days"] = (datetime.date.today() - d).days
+        except OSError:
+            pass
+        try:
+            strat_path = self.kb.data_dir.joinpath(
+                "cache", "strategies", "index.json")
+            strat_mtime = strat_path.stat().st_mtime
+            strat_date = datetime.date.fromtimestamp(strat_mtime)
+            info["strategies_date"] = strat_date.isoformat()
+            info["strategies_age"] = (datetime.date.today() - strat_date).days
+            info["strategies_available"] = True
         except OSError:
             pass
         return info
@@ -1787,6 +1825,9 @@ class GameSession:
                                  if self.coach_notes else ""),
                 "card_ranks": [dict(r) for r in self.card_ranks],
                 "card_ranks_pending": self.card_ranks_pending,
+                # 贴合套路（套路接入案 20261130，锁内浅拷贝；None=本轮无
+                # AI 评级或未贴合任何套路，UI 按空不渲染该行）
+                "card_fit": dict(self.card_fit) if self.card_fit else None,
                 "hex_active": self.hex_active,
                 "hex_recognized": self.hex_recognized,
                 "hex_picked": (list(self.hex_picked)

@@ -28,14 +28,22 @@ KIND_RANKS = "augment_ranks"
 
 
 def _augment_descs(kb, taken):
-    """已选海克斯的卡面原文描述（升级：无尽之刃案 20261014）。
+    """已选海克斯的卡面描述（升级：无尽之刃案 20261014；官方描述回退案
+    20261130 改走 augment_desc_with_source 取文本——OCR 共识优先、无则
+    套路源官方目录描述；否则 144 个没有 OCR 描述的海克斯在局内永远没
+    描述可用。旧 kb 无该接口时退回 augment_desc 原口径）。
 
     升级型海克斯（『升级：X』）的收益以持有目标件为前提，只喂名字时
     模型无从判断"先出目标件"——真机实锤 System1 顶着已选
-    升级：无尽之刃仍推收集者先。描述是描述自举库（20261013）里的 OCR
-    原文，数据直出不预消化；未收录的海克斯跳过（不编造）。"""
-    return {n: kb.augment_desc(n) for n in (taken or [])
-            if kb.augment_desc(n)} or None
+    升级：无尽之刃仍推收集者先。描述数据直出不预消化；两头皆无的名字
+    跳过（不编造）。"""
+    with_src = getattr(kb, "augment_desc_with_source", None)
+    if callable(with_src):
+        def _desc(n):
+            return with_src(n)[0]
+    else:
+        _desc = kb.augment_desc
+    return {n: _desc(n) for n in (taken or []) if _desc(n)} or None
 
 
 class DecisionEngine(ABC):
@@ -646,12 +654,43 @@ class AIDecisionEngine(DecisionEngine):
                     descs = desc_fetcher()
                 except Exception as e:  # noqa: BLE001 —— 描述失败只降级
                     print(f"[WARN] 卡面描述获取失败，评级退回无描述: {e}")
-            return self.s1.rank_augments(
+            res = self.s1.rank_augments_with_fit(
                 self.client_s1, ctx, hero, card_names, taken or [], my_items,
                 summary, base, enemy=self._enemy_detail(
                     getattr(threat, "killer_counts", None)),
                 allies=self._ally_detail(), descriptions=descs,
                 augment_tiers=augment_tiers)
+            # 套路接入案 20261130：整形成 {"ranks","fit"} 回包。模型只负责
+            # 选名字，代码从 ctx.strategies 取组与人工短提示，不制造第二个
+            # 幻觉面；选中的套路还必须与已拿/本轮海克斯有事实交集，否则
+            # 视为硬拐，直接不展示。旧口径 list 原样整形为 fit=None。
+            if not isinstance(res, dict):
+                return {"ranks": res, "fit": None}
+            fit_name = res.get("fit_strategy")
+            st = None
+            if fit_name:
+                sts = getattr(ctx, "strategies", None) or []
+                st = next((s for s in sts if s.get("name") == fit_name), None)
+            if st:
+                current = set(taken or []) | set(card_names or [])
+                overlaps = any(str(a) in current
+                               for g in (st.get("augment_groups") or [])
+                               for a in (g.get("augments") or []))
+                if not overlaps:
+                    st = None
+            fit = None
+            if st:
+                groups = st.get("augment_groups") or []
+                grp = next((g for g in groups
+                            if (g.get("title") or "") == "必选"),
+                           groups[0] if groups else None)
+                grp = grp or {}
+                tip = str(st.get("tips") or st.get("augment_note") or "").strip()[:40]
+                fit = {"name": fit_name,
+                       "group_title": str(grp.get("title") or ""),
+                       "augments": list(grp.get("augments") or [])[:8],
+                       "tip": tip}
+            return {"ranks": res.get("grades") or [], "fit": fit}
         self._submit(KIND_RANKS, serial, fn)
         return base, True
 

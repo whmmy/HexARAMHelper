@@ -4,8 +4,9 @@
 - hero_augments.csv        → 英雄×海克斯先验排名（A 层）
 - champions.json           → 中文名 ↔ 英文名映射
 - pinyin_map.json          → 拼音模糊匹配（LCU 断连时手动输英雄兜底）
-- augment_names.json       → 海克斯唯一名兜底源（仅 CSV 缺席时播种）；
-  运行时白名单 = 榜单(CSV) ∪ 标签库(augments.json) 并集
+- augment_names.json       → 海克斯唯一名白名单产物（榜单 ∪ 标签库 ∪
+  套路源官方目录启用名单，gen_champ_profile.py 重生成）；CSV 缺席时
+  整文件播种，CSV 在场时由 _load_augment_tags 尾部并入
   （OCR 校验集 / 幻觉检测，装载端并集见 _load_augment_tags）
 - champ_damage_profile.json→ 英雄伤害类型粗分类（敌方威胁画像）
 - items_raw.json           → DD 装备元数据（幻觉校验 + current_path 标签）
@@ -18,6 +19,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from hexa.config import DATA_DIR, KNOW_DIR
+from hexa.knowledge import strategies   # 官方描述回退用（strategies 不反向依赖 kb，不成环）
 
 # 描述覆盖共识门槛：同一挑战文本累计见到 N 次才允许覆盖库内
 # （20261015 案：单帧 OCR 噪声永远赢不了已入库文本，见 record_augment_desc）
@@ -139,6 +141,18 @@ class KnowledgeBase:
         # 匹配的校验机制不变，只扩白名单成员范围。
         self.augment_names.update(
             k.strip() for k in self.augment_tags if k.strip())
+        # T2 20261130 套路源并入：gen_augment_names 产物已带官方目录
+        # 启用名单（第三方榜单/标签库双双缺席的新海克斯兜底），CSV 在场
+        # 时 _load_knowledge 不播种产物，必须在此显式并集——否则 OCR
+        # 匹配候选缺新名，单曲红人等真名会被拒真（OCR 自匹配回归咬住）
+        names_path = self.know_dir / "augment_names.json"
+        if names_path.exists():
+            try:
+                self.augment_names.update(
+                    json.loads(names_path.read_text(encoding="utf-8"))
+                    .get("names", []))
+            except Exception as e:
+                print(f"[WARN] augment_names.json 读取失败: {e}")
 
     def _load_augment_descs(self):
         """卡面原文描述库（20261013 描述自举；对局 OCR 写回，随版本自更新）"""
@@ -160,6 +174,22 @@ class KnowledgeBase:
     def augment_desc(self, name: str) -> str:
         """卡面原文描述（未收录返回空串——调用方按空值跳过，勿编造）"""
         return self.augment_descs.get(name, "")
+
+    def augment_desc_with_source(self, name: str) -> tuple:
+        """卡面描述 + 来源标注（T2 官方描述回退）：(文本, "ocr"|"official"|"")
+
+        OCR 共识库有 → (该文本, "ocr")（真机卡面原文优先级不变）；
+        否则退套路源的官方目录 description_plain，再退 tooltip →
+        (文本, "official")；两者皆无 → ("", "")。
+        augment_desc 语义刻意不变（未收录仍空串）——app.py 共识校验、
+        AI 引擎与冒烟断言都依赖它；需要来源标注的调用方才用本接口。
+        """
+        text = self.augment_desc(name)
+        if text:
+            return text, "ocr"
+        meta = strategies.augment_meta(name) or {}
+        official = meta.get("description_plain") or meta.get("tooltip") or ""
+        return (official, "official") if official else ("", "")
 
     def record_augment_desc(self, name: str, text: str) -> bool:
         """写回一条卡面描述（OCR 线程调用）：共识合并 + 原子落盘。
@@ -269,17 +299,27 @@ class KnowledgeBase:
     def _load_knowledge(self):
         path = self.know_dir / "champ_damage_profile.json"
         if path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            self.champ_profile = data.get("champions", {})
-            self.dd_version = data.get("version", "")
-        # augment_names.json（gen_augment_names 产物，榜单∪标签库并集快照）
-        # 仅当 CSV 缺席时播种；CSV 在场时的并集在 _load_augment_tags 尾部
-        # 落地——两条装载路径同源同参，收敛到同一份白名单
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.champ_profile = data.get("champions", {})
+                self.dd_version = data.get("version", "")
+            except Exception as e:  # noqa: BLE001 —— 坏 JSON 不崩启动
+                print(f"[WARN] champ_damage_profile.json 读取失败"
+                      f"（英雄画像降级为空）: {e}")
+        # augment_names.json（gen_augment_names 产物，榜单∪标签库∪套路源
+        # 启用名单快照）仅当 CSV 缺席时播种；CSV 在场时产物在
+        # _load_augment_tags 尾部显式并集——两条装载路径同源同参，
+        # 收敛到同一份白名单
         if not self.augment_names:
             path = self.know_dir / "augment_names.json"
             if path.exists():
-                self.augment_names = set(
-                    json.loads(path.read_text(encoding="utf-8")).get("names", []))
+                try:
+                    self.augment_names = set(
+                        json.loads(path.read_text(encoding="utf-8"))
+                        .get("names", []))
+                except Exception as e:  # noqa: BLE001 —— 坏 JSON 不崩启动
+                    print(f"[WARN] augment_names.json 播种读取失败"
+                          f"（白名单降级为榜单∪标签库）: {e}")
 
     def _load_items(self):
         path = self.know_dir / "items_raw.json"

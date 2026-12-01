@@ -43,6 +43,7 @@ import queue
 import time
 import tkinter as tk
 
+from hexa.core.fit_text import format_fit_line
 from hexa.ui.theme import (CIRCLED, DETECT_TEXT, GRADES, Metrics,
                            PENDING_TEXT, PENDING_WAIT, PICKED_MARK,
                            Palette, UNRECOGNIZED_HINT, Type, framed_panel,
@@ -111,6 +112,11 @@ def fit_height(want: int, floor: int, screen_h: int, cur: int) -> int:
     return target
 
 
+def _fit_line(fit) -> str:
+    """套路友好提示（核心统一渲染见 core.fit_text）。"""
+    return format_fit_line(fit)
+
+
 def overlay_content_signature(state: dict) -> tuple:
     """信息条内容签名（N8 工程债 20261020）：500ms 轮询先算签名，与上
     一帧一致就整帧跳过——不 config 控件、不量高度（update_idletasks 是
@@ -128,6 +134,9 @@ def overlay_content_signature(state: dict) -> tuple:
     """
     engine = state.get("engine") or {}
     picked = state.get("hex_picked")
+    # 套路友好提示：名/组名/海克斯/短提示全部入签；无 fit 时取空占位。
+    # 漏含 = 该行变化永不刷新（隐性冻结）。
+    fit = state.get("card_fit") or {}
     return (
         # 英雄行 + 阶段（fg 色由两者派生）
         state.get("stage"), state.get("my_hero"), state.get("my_level") or 0,
@@ -152,6 +161,8 @@ def overlay_content_signature(state: dict) -> tuple:
         picked[1] if picked and len(picked) > 1 else "",
         tuple((r.get("grade"), r.get("name"), r.get("reason"))
               for r in state.get("card_ranks") or []),
+        ("fit", fit.get("name") or "", fit.get("group_title") or "",
+         tuple(fit.get("augments") or []), str(fit.get("tip") or "")),
     )
 
 
@@ -302,14 +313,19 @@ class Overlay:
                                   padx=5, pady=1)
         self.lbl_stage.pack(side=tk.RIGHT)
 
-        # ② 军师（条件显示，插在头部与加点行之间）+ ③ 加点
-        # 两段式：前缀（三级）+ 值（正文）——比"加点: Q>E>W"整条同色更
-        # 有层次，也和主窗口的卡片标题同语言。
-        self._coach, self.lbl_coach = self._meta_row(COACH_PREFIX)
-        self._coach.pack(anchor=tk.W, fill=tk.X, pady=(self.gap, 0))
-        self._coach.pack_forget()     # 空内容不占位（首次刷新有词才显示）
-        self._skill, self.lbl_skill = self._meta_row("加点")
-        self._skill.pack(anchor=tk.W, fill=tk.X, pady=(max(2, self.gap - 3), 0))
+        # ⑤ 建议：行动层置于身份之后，先回答“现在怎么打”
+        self._suggest = tk.Frame(self.panel, bg=P["surface"])
+        self._suggest.pack(anchor=tk.W, fill=tk.X, pady=(self.gap, 0))
+        rule_row(self._suggest, "现在怎么打", bg=P["surface"]).grid(
+            row=0, column=0, sticky="ew")
+        self._sug_outer, self._sug_box = left_rail_box(
+            self._suggest, P["accent"], pad=(8, 6))
+        self._sug_outer.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        self.lbl_suggest = tk.Label(self._sug_box, text="对局内自动触发",
+                                    font=ov_font("ov_body", True, s),
+                                    bg=P["surface_inset"], fg=P["text"],
+                                    justify=tk.LEFT, wraplength=self.wrap - 18)
+        self.lbl_suggest.pack(anchor=tk.W)
 
         # ④ 中段容器：海克斯时刻 + AI 在途标识（固定容器 → 两者相对顺序不翻面）
         self._mid = tk.Frame(self.panel, bg=P["surface"])
@@ -354,6 +370,14 @@ class Overlay:
             row.grid_remove()
             self._grade_rows.append({"row": row, "badge": badge, "num": num,
                                      "name": name, "pick": pick, "reason": reason})
+        # 朋友式套路提示：样式与档位理由同款（次要色、可换行）；
+        # 无 fit 不占位，grid_remove 起手
+        self._moment_fit = tk.Label(moment, text="",
+                                    font=ov_font("ov_meta", False, s),
+                                    bg=P["surface"], fg=P["text_mute"],
+                                    justify=tk.LEFT, wraplength=self.wrap_badge)
+        self._moment_fit.grid(row=5, column=0, sticky="ew", pady=(3, 0))
+        self._moment_fit.grid_remove()
         self._moment_shown = False
 
         # AI 在途标识（模型在途时显示，完成即消失）
@@ -367,18 +391,14 @@ class Overlay:
         self._ai.grid_remove()
         self._ai_shown = False
 
-        # ⑤ 建议：2px 左轨（普通强调色 / 满装替换琥珀色），正文恒为主文本
-        self._suggest = tk.Frame(self.panel, bg=P["surface"])
-        self._suggest.pack(anchor=tk.W, fill=tk.X, pady=(self.gap, 0))
-        rule_row(self._suggest, "建议", bg=P["surface"]).grid(
-            row=0, column=0, sticky="ew")
-        self._sug_outer, self._sug_box = left_rail_box(self._suggest, P["accent"])
-        self._sug_outer.grid(row=1, column=0, sticky="ew", pady=(3, 0))
-        self.lbl_suggest = tk.Label(self._sug_box, text="对局内自动触发",
-                                    font=ov_font("ov_body", False, s),
-                                    bg=P["surface_inset"], fg=P["text"],
-                                    justify=tk.LEFT, wraplength=self.wrap - 18)
-        self.lbl_suggest.pack(anchor=tk.W)
+        # ② 军师（条件显示，插在头部与加点行之间）+ ③ 加点
+        # 两段式：前缀（三级）+ 值（正文）——比"加点: Q>E>W"整条同色更
+        # 有层次，也和主窗口的卡片标题同语言。
+        self._coach, self.lbl_coach = self._meta_row(COACH_PREFIX)
+        self._coach.pack(anchor=tk.W, fill=tk.X, pady=(self.gap, 0))
+        self._coach.pack_forget()     # 空内容不占位（首次刷新有词才显示）
+        self._skill, self.lbl_skill = self._meta_row("加点")
+        self._skill.pack(anchor=tk.W, fill=tk.X, pady=(max(2, self.gap - 3), 0))
 
         # ⑥ 海克斯台账
         ledger = tk.Frame(self.panel, bg=P["surface"])
@@ -566,6 +586,10 @@ class Overlay:
 
         2026-09-30：旧版把整个多行块涂成 `ranks[0]` 的档位色 → S/A/B 三行同色，
         档位信息在游戏里等于失效；现改为逐行按自身档位着色 + 15px 徽章。
+
+        套路接入案 20261130：档位行之后追加一条弱化的朋友式玩法提示
+        （可以顺某套路玩 + 人工短评 + 核心/可配海克斯），代码从已校验
+        套路数据取；为空/评级在途不渲染，不显示任何数字评分。
         """
         ranks = state.get("card_ranks") or []
         pending = bool(state.get("card_ranks_pending"))
@@ -592,6 +616,13 @@ class Overlay:
             for i in range(3):
                 self._render_grade_row(i, ranks[i] if i < len(ranks) else None,
                                        pending, picked_name)
+            # 朋友式套路提示：随 AI 评级回包展示（评级在途/无 fit 不渲染）
+            fit_txt = "" if pending else strip_emoji(_fit_line(state.get("card_fit")))
+            if fit_txt:
+                self._moment_fit.config(text=fit_txt)
+                self._moment_fit.grid()
+            else:
+                self._moment_fit.grid_remove()
         elif active:
             # 识别等待态带操作指引（提示语优化案 20261013）：OCR 未识别
             # 成功/疑似误记时，直接告诉玩家纠错入口（台账 / F9）
@@ -620,6 +651,7 @@ class Overlay:
     def _clear_grade_rows(self):
         for w in self._grade_rows:
             w["row"].grid_remove()
+        self._moment_fit.grid_remove()   # 贴合套路行随档位行一并隐藏
 
     def _render_grade_row(self, index, entry, pending, picked_name):
         w = self._grade_rows[index]

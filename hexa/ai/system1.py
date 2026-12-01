@@ -53,7 +53,8 @@ picks 按推荐度降序，恰好 3 项（候选不足 3 时给实际数量）�
 # 零次提及。选择权扩到池外 1 件：点名依据必须来自输入事实（描述原文/
 # 战局实证），引擎侧再过 kb.valid_item + 地图可买性 + 杂项/已拥有守卫；
 # 不写任何"海克斯→装备"映射表（判断归模型，代码只守校验边界）。
-NOMINATION_RULE = """《开放提名（最多 1 件）》若已选海克斯的卡面描述（OCR 原文）\
+NOMINATION_RULE = """《开放提名（最多 1 件）》若已选海克斯的描述（卡面 OCR 共识\
+优先，无则官方描述）\
 或其他输入事实点名了某件具体装备（如任务要求"持有【X】"），而它不在候选清单里，\
 picks 里可以直接给这件装备：name 用装备原名（一个字不能改），reason \
 引用点名依据（哪条事实要求它）。其余 picks 仍必须来自候选清单；\
@@ -170,14 +171,15 @@ def _fmt_snapshot(my_items, gold, current_path, threat_summary, augments,
         f"当前路线：{current_path.upper() if current_path else '未定（出门装阶段）'}",
         f"敌方阵容与威胁：{threat_summary or '未知'}",
     ]
-    # 已选海克斯卡面原文（升级：无尽之刃案 20261014）：升级型收益以持有
-    # 目标件为前提，只喂名字模型无从判断"先出目标件"；描述是 OCR 直出
-    # 事实（未收录的海克斯不出现在这里，调用方按库查名过滤）
+    # 已选海克斯描述（升级：无尽之刃案 20261014）：升级型收益以持有
+    # 目标件为前提，只喂名字模型无从判断"先出目标件"；来源是 OCR 共识
+    # 优先、无则官方目录描述（官方描述回退案 20261130），仍是数据直出
+    # 事实（两头皆无的海克斯不出现在这里，调用方按空值过滤）
     if augment_descs:
         desc_bits = [f"{n}：{augment_descs[n]}" for n in (augments or [])
                      if augment_descs.get(n)]
         if desc_bits:
-            lines.append("《已选海克斯描述（卡面OCR原文）》："
+            lines.append("《已选海克斯描述（卡面 OCR 共识优先，无则官方描述）》："
                          + "；".join(desc_bits))
     if enemy:
         # N5 敌方画像模型化（20261019）：行内可带 等级/KDA/实际装备/击杀我
@@ -409,14 +411,97 @@ def suggest_swap(client, ctx, my_items: list, gold: float, current_path: str,
     return picks[:3]
 
 
+def _relevant_strategies(ctx, current_augments):
+    """按当前海克斯成员过滤套路与点评（纯事实交集，不做语义判断）。"""
+    sts = getattr(ctx, "strategies", None) or []
+    notes = getattr(ctx, "augment_notes", None) or []
+    current = {str(n) for n in current_augments if n}
+    sts = [st for st in sts
+           if any(str(a) in current
+                  for g in (st.get("augment_groups") or [])
+                  for a in (g.get("augments") or []))]
+    notes = [ent for ent in notes if ent.get("name") in current]
+    return sts, notes
+
+
+def _fmt_fit_strategies(ctx, current_augments=None) -> str:
+    """《套路参考》块（套路接入案 20261130 局内侧）：ctx.strategies /
+    ctx.augment_notes（装载端已过白名单）数据直出，贴合判断归模型。
+
+    current_augments 非空时，只保留与「已拿海克斯 ∪ 本轮卡片」有事实
+    交集的套路/点评——这是成员过滤，不是语义阈值；无关套路不进 prompt，
+    避免模型在多套资料里硬选。调用方未传时保留旧行为，供直接格式化测试。
+
+    渲染边界（与 system2._fmt_strategies 同口径收敛）：只渲染套路名/
+    评级/组名/海克斯名/海克斯说明/提示/联动点评；不渲染 notes/
+    skill_order/summoner_spells；不引入任何数字统计（合规红线：无胜率）。
+    上限 8 套、其余组 6 名、自由文本 40 字截断防膨胀。两者皆空返回空串。
+    """
+    sts = getattr(ctx, "strategies", None) or []
+    notes = getattr(ctx, "augment_notes", None) or []
+    if current_augments is not None:
+        sts, notes = _relevant_strategies(ctx, current_augments)
+    if not sts and not notes:
+        return ""
+    lines = ["《套路参考》（第三方人工撰写的可选玩法；仅当已拿海克斯/身上"
+             "装备/本轮卡片明显对上某套时才提示，不得覆盖卡面事实与主档位）"]
+    for st in sts[:8]:
+        rating = str(st.get("rating") or "").strip()
+        head = (f"- {st.get('name') or ''}"
+                f"（{'评级' + rating if rating else '未评级'}）：")
+        segs = []
+        for g in st.get("augment_groups") or []:
+            names = list(g.get("augments") or [])
+            if (g.get("title") or "") != "必选" and len(names) > 6:
+                names = names[:6] + ["…"]
+            if names:
+                segs.append(f"{g.get('title') or ''}：{'、'.join(names)}")
+        augment_note = str(st.get("augment_note") or "").strip()
+        if augment_note:
+            segs.append("海克斯说明：" + augment_note[:40])
+        tips = str(st.get("tips") or "").strip()
+        if tips:
+            segs.append("提示：" + tips[:40])
+        lines.append(head + "｜".join(segs))
+    if notes:
+        bits = [f"{e.get('name') or ''}"
+                f"({str(e.get('rating') or '').strip() or '未评级'})："
+                f"{str(e.get('remark') or '').strip()[:40]}"
+                for e in notes[:8]]
+        lines.append("海克斯联动点评：" + "；".join(bits))
+    return "\n".join(lines)
+
+
 def rank_augments(client, ctx, hero: str, card_names: list, augments_taken: list,
                   my_items: list, threat_summary: str,
                   rule_ranks: list, enemy=None, descriptions=None,
                   allies=None, augment_tiers=None) -> list:
-    """海克斯三卡片评级（S/A/B + 一句理由）。
+    """海克斯三卡片评级（薄包装）：只取 grades 列表，签名/返回协议与
+    接入前一致（既有调用方与测试零迁移）。"""
+    return rank_augments_with_fit(
+        client, ctx, hero, card_names, augments_taken, my_items,
+        threat_summary, rule_ranks, enemy=enemy, descriptions=descriptions,
+        allies=allies, augment_tiers=augment_tiers)["grades"]
 
-    ctx.augment_affinity 已是 System2 翻译结果——先按位次给基准档，
-    System1 用极短 prompt 做语境微调；失败 → 规则版 rule_ranks 原样返回。
+
+def rank_augments_with_fit(client, ctx, hero: str, card_names: list,
+                           augments_taken: list, my_items: list,
+                           threat_summary: str, rule_ranks: list, enemy=None,
+                           descriptions=None, allies=None,
+                           augment_tiers=None) -> dict:
+    """海克斯三卡片评级 + 贴合套路选择（套路接入案 20261130）。
+
+    返回 {"grades": [同 rank_augments 协议], "fit_strategy": 明显贴合的
+    套路原名 | None}。失败降级 → {"grades": rule_ranks, "fit_strategy": None}
+    （行为与接入前降级一致，只多一个恒 None 的键）。
+
+    ctx.strategies 里出现但不在白名单的名字理论上已在装载端过滤；
+    grades 沿用现有逻辑不重复校验。fit_strategy 校验：模型输出 strip 后
+    必须逐字等于 ctx.strategies 里某个 name，否则置 None——模型只负责
+    选名字，overlay 展示的必选海克斯由代码从套路数据取（不给模型第二个
+    幻觉面）。
+
+    其余参数语义同旧 docstring 口径：
     rule_ranks: rules_engine.rank_augments 的输出（含 name/grade/reason）。
     enemy: 敌方明细行（评级也吃阵容语境，如全 AD 局抗性海克斯升值；
     N5 20261019 起含快照实战事实——对面已起飞/成型的出装方向是评级语境）。
@@ -429,15 +514,20 @@ def rank_augments(client, ctx, hero: str, card_names: list, augments_taken: list
     直出——「已拿【棱彩】升级：无尽之刃」，本轮是否再吃同级/换路线归模型）。
     输出格式（grades）只在 user prompt 声明——SYSTEM_PROMPT 已不再全局
     写死 picks 格式，二者曾互斥导致评级精修静默回落规则版。
+    《套路参考》块只在 ctx 带套路数据时追加（放在《本轮卡片描述》
+    之前）；无套路时 prompt 与 max_tokens 与接入前逐字节一致。
     """
     if not ctx or not rule_ranks:
-        return rule_ranks
+        return {"grades": rule_ranks, "fit_strategy": None}
     try:
         # prompt 组装同在 try 内：ctx.augment_affinity 等数据形状跑偏时
         # 取值路径会抛 AttributeError，漏到引擎层只剩一行 WARN，评级
         # 精修静默失败（烧掉一次预算占位）——与 system2.generate 同口径收编。
         aff = "\n".join(f"- {a.get('name')}（bias={a.get('bias')}，{a.get('note', '')}）"
                         for a in ctx.augment_affinity[:12])
+        current_augments = set(augments_taken or []) | set(card_names or [])
+        relevant_sts, _ = _relevant_strategies(ctx, current_augments)
+        strat_block = _fmt_fit_strategies(ctx, current_augments)
         tiers = augment_tiers or {}
         taken_disp = "、".join(
             f"【{tiers[n]}】{n}" if tiers.get(n) else n
@@ -456,21 +546,39 @@ def rank_augments(client, ctx, hero: str, card_names: list, augments_taken: list
         brief = _briefing_line(ctx)
         if brief:
             parts.append(brief)
-        # 原文描述段（有才加）：事实直出，冲突时压过压缩结论
+        # 套路参考段（套路接入案 20261130，有才加）：贴合判断归模型，
+        # 加在《本轮卡片描述》之前
+        if strat_block:
+            parts.append(strat_block)
+        # 卡片描述段（有才加）：事实直出，冲突时压过压缩结论。来源实况：
+        # 卡面 OCR 直出优先，没读到时 app 侧用库内描述兜底（OCR 共识或
+        # 套路源官方目录）
         desc_lines = [f"- {r['name']}：{descriptions[r['name']]}"
                       for r in rule_ranks if descriptions.get(r["name"])] \
             if descriptions else []
         if desc_lines:
-            parts.append("《本轮卡片原文描述（卡面 OCR 直出；与亲和标签冲突时"
-                         "以描述为准——标签可能过时或误标）》\n" + "\n".join(desc_lines))
+            parts.append("《本轮卡片描述（卡面 OCR 直出优先，没读到时用库内"
+                         "描述：OCR 共识或官方目录；与亲和标签冲突时以描述"
+                         "为准——标签可能过时或误标）》\n" + "\n".join(desc_lines))
+        if strat_block:
+            fmt = ("结合当前局面微调档位与理由。套路只是可选补充：仅当已拿"
+                   "海克斯/身上装备/本轮卡片明显对上某套时才输出其原名；"
+                   "一般相关或需要硬拐才成立时填空字符串，不得为了凑套路"
+                   "覆盖卡面事实与主档位。只输出 JSON："
+                   '{"grades":[{"name":"卡片原名","grade":"S|A|B|C","reason":"<=20字"}],'
+                   '"fit_strategy":"明显贴合的套路原名，逐字照抄；否则填空字符串"}')
+        else:
+            fmt = ("结合当前局面微调档位与理由。只输出 JSON："
+                   '{"grades":[{"name":"卡片原名","grade":"S|A|B|C","reason":"<=20字"}]}')
         parts += [
             "《本轮三张卡片（含规则基准档）》\n" + "\n".join(
                 f"- {r['name']}：基准 {r['grade']}（{r['reason']}）" for r in rule_ranks),
-            "结合当前局面微调档位与理由。只输出 JSON："
-            '{"grades":[{"name":"卡片原名","grade":"S|A|B|C","reason":"<=20字"}]}',
+            fmt,
         ]
         user = "\n\n".join(parts)
-        text, _ = client.chat(SYSTEM_PROMPT, user, max_tokens=260,
+        # 有套路块多一段 fit_strategy 输出，max_tokens 260→320
+        text, _ = client.chat(SYSTEM_PROMPT, user,
+                              max_tokens=320 if strat_block else 260,
                               purpose="ranks")
         data = parse_json(text)
         valid = {r["name"] for r in rule_ranks}
@@ -490,7 +598,12 @@ def rank_augments(client, ctx, hero: str, card_names: list, augments_taken: list
         # 未被模型覆盖的卡片保留规则基准
         named = {g["name"] for g in out}
         out += [r for r in rule_ranks if r["name"] not in named]
-        return out
+        # fit_strategy 逐字白名单（套路接入案 20261130）：对不上 ctx.strategies
+        # 里任何 name 一律置 None（防模型转述/变体名混进展示层）
+        fit_raw = str(data.get("fit_strategy") or "").strip()
+        strat_names = {st.get("name") for st in relevant_sts}
+        fit_strategy = fit_raw if fit_raw and fit_raw in strat_names else None
+        return {"grades": out, "fit_strategy": fit_strategy}
     except (LLMError, AttributeError, TypeError) as e:
         print(f"[WARN] System1 海克斯评级降级规则版: {e}")
-        return rule_ranks
+        return {"grades": rule_ranks, "fit_strategy": None}

@@ -103,6 +103,7 @@ def main():
     from hexa.core.runes_probe import RunesProbe
     from hexa.core.screen_detect import (ScreenDetector, card_tier_from_crop,
                                          load_layout, point_in_rect)
+    from hexa.knowledge import strategies
     from hexa.knowledge.kb import KnowledgeBase
     from hexa.ui.main_window import MainWindow
     from hexa.ui.overlay import Overlay
@@ -393,8 +394,14 @@ def main():
                 if len(text) >= 8:
                     out[n] = text[:120]
                     _accept_desc(n, out[n])   # 自增长资产：校验+共识入出库
-                elif kb.augment_desc(n):
-                    out[n] = kb.augment_desc(n)   # 本轮该卡没读到 → 库缓存兜底
+                else:
+                    # 本轮该卡没读到 → 库缓存兜底（OCR 共识优先，无则套路
+                    # 源官方描述）。兜底文本只进 prompt 绝不写回：写回共识
+                    # 库的必须是 OCR 实际读数，官方描述混入会污染共识
+                    # （套路接入案 20261130）
+                    fallback = kb.augment_desc_with_source(n)[0]
+                    if fallback:
+                        out[n] = fallback[:120]
             return out or None
 
         ranks = session.rank_augment_cards(stable_cards,
@@ -636,7 +643,8 @@ def main():
         _settings_win = SettingsWindow(
             root, settings, kb,
             engine_stats_fn=lambda: session.engine.stats(),
-            rebuild_engine_fn=_rebuild_engine)
+            rebuild_engine_fn=_rebuild_engine,
+            ui_queue=ui_queue)   # 设置窗口重构（可选参数）：UI 队列注入
 
     _settings_win = None
 
@@ -667,9 +675,10 @@ def main():
         """刷新任务体（手动按钮与启动延迟自动抓取共用，同源同参）：后台
         线程顺序跑 OP.GG 重抓 + 知识派生重生成，输出逐行 print 进日志
         面板。脚本产物落 data/，知识库启动时一次性加载——完成后提示
-        重启生效（不做运行时热替换 kb，防锁内状态半新半旧）。打包版无
-        scripts/ 目录，直接提示不支持。on_done 为空即自动路径（无按钮
-        要恢复）。"""
+        重启生效（不做运行时热替换 kb，防锁内状态半新半旧）；仅套路
+        只读缓存例外，线程结束即 clear_cache 换血（懒加载层，无需重启）。
+        打包版无 scripts/ 目录，直接提示不支持。on_done 为空即自动路径
+        （无按钮要恢复）。"""
         with _refresh_mutex:
             if _refresh_state["running"]:
                 print("[DATA] 数据刷新已在进行，本次跳过（防两路并发重抓写坏 data/）")
@@ -680,9 +689,12 @@ def main():
 
         scripts_dir = BASE_DIR / "scripts"
         # N6 断链修复：英雄先验有了上游脚本，入链天级刷新；gen_champ_profile
-        # 从 hero_augments.csv 派生唯一名白名单，必须保持在其后执行
+        # 从 hero_augments.csv 派生唯一名白名单，必须保持在其后执行。
+        # 套路接入案 20261130：fetch_strategies（套路数据源）也排在
+        # gen_champ_profile 之前——后者会把套路源里启用的海克斯并入白名单
         jobs = [["fetch_opgg_builds.py", "--all"],
                 ["fetch_hero_augments.py"],
+                ["fetch_strategies.py"],
                 ["gen_champ_profile.py"]]
         if not scripts_dir.exists():
             with _refresh_mutex:
@@ -720,6 +732,12 @@ def main():
             finally:
                 with _refresh_mutex:
                     _refresh_state["running"] = False
+                # 套路缓存换血（20261130 数据健壮性案）：fetch_strategies
+                # 子进程已重写 data/cache/strategies/，进程内只读加载器的
+                # 解析缓存须清空，后续读取才能落盘上新数据；kb 不清——
+                # 启动时一次性加载的快照语义不变（不做运行时热替换，
+                # 重启后统一生效）
+                strategies.clear_cache()
             ui(lambda: print(
                 "[OK] 数据已刷新，重启应用后生效（知识库启动时加载）"
                 if ok else
