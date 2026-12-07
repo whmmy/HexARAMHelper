@@ -1779,6 +1779,38 @@ class GameSession:
             info["strategies_available"] = True
         except OSError:
             pass
+        # 海斗出装事实（海斗为主案 20261207）：只读 kb 启动装载的属性、
+        # 防御式 getattr，不再自己读 index.json——与知识库同源；缺属性时
+        # 退缺省值（age 取站点数据日期，解析失败退抓取日期，皆无 → None）
+        hd_version = str(getattr(self.kb, "haidou_version", "") or "")
+        hd_data_date = str(getattr(self.kb, "haidou_data_date", "") or "")
+        hd_fetched = str(getattr(self.kb, "haidou_fetched_at", "") or "")
+        counts = getattr(self.kb, "haidou_counts", None) or {}
+        info["haidou_version"] = hd_version
+        info["haidou_data_date"] = hd_data_date
+        info["haidou_fetched_at"] = hd_fetched
+        info["haidou_available"] = bool(hd_version or hd_fetched)
+        info["haidou_primary"] = counts.get("primary", 0) or 0
+        info["opgg_fallback"] = counts.get("fallback", 0) or 0
+
+        def _age_of(iso: str):
+            """ISO 日期串 → 距今天数；缺失/解析失败 → None"""
+            if not iso:
+                return None
+            try:
+                d = datetime.date.fromisoformat(iso[:10])
+            except ValueError:
+                return None
+            return (datetime.date.today() - d).days
+
+        # 两个年龄口径分开（T4 CR 第 1 轮）：haidou_age_days＝站点数据日期
+        # （站方更新节奏，只展示不报警，缺失/解析失败退抓取日期）；
+        # haidou_fetch_age_days＝本地最近一次全量抓取日期——超 7 天没抓到
+        # 才说明刷新一直失败/没网，是可行动的黄标信号
+        info["haidou_age_days"] = _age_of(hd_data_date)
+        if info["haidou_age_days"] is None:
+            info["haidou_age_days"] = _age_of(hd_fetched)
+        info["haidou_fetch_age_days"] = _age_of(hd_fetched)
         return info
 
     def ui_state(self) -> dict:

@@ -76,6 +76,25 @@
     （M6：立即返回·join 后断言·不回流会话态·文件被删放弃）/账本
     窗口锚与末条 opening（M3/M5）/nearest_recorded 读取端复用（L8）/
     浮窗签名提交时序+台账轮次直出+主窗卡片滚动画布（源级）
+26. 海斗出装主源（海斗为主案 20261207）：海斗出装事实只读加载器
+    （index/guides 归一化 / is_primary 单流派且无特玩回退 OP.GG 口径 /
+    胜率选取率装载剥离 / 名字校验丢弃计数）+ kb 叠加装载与来源接口
+    （无缓存行为与现状一致，builds_patch/fetched 仍只反映 OP.GG）+
+    冒烟海斗隔离基线（先于模块级 kb 构造 set_dir）+ System2 接入（[31]
+    《海斗出装事实》块 / 铁律 1/2/6 措辞与铁律 7 联动规则按源拼接 /
+    核心三件锚门放行特玩推荐出装 / rule_context 海斗流派分支与特玩联动 /
+    同源同参）+ 规则引擎来源标注文案（海斗/OP.GG 按 build_source_label
+    标注，OP.GG 英雄产出逐字节不变）
+27. 刷新链接海斗 + 双源新鲜度展示（海斗为主案 20261207）：刷新任务体
+    jobs 首位入链 fetch_haidou.py + 启动日志海斗段 + 主窗出装磁贴改
+    「出装数据」且明细双源文案 + 设置面板海斗出装行 + data_freshness
+    海斗新键与双龄口径（无缓存缺省 / 夹具全量 / 黄标盯本地抓取日期，
+    与站点数据日期展示口径互斥）
+28. 海斗抓取脚本离线断言（海斗为主案 20261207）：fetch_haidou.py 纯逻辑
+    与守卫层零网络咬住（needs_full_refresh 增量三分量 / is_primary 与
+    加载器 8 组合同口径 / validate_snapshot 门槛与 slug 一致 / 禁访域名
+    ·重定向不跟随·4xx 重试 4 次·slug 白名单（Session.get 打桩） /
+    盖章写盘+swap_in 换入与回滚 / .gitignore 缓存目录守卫）
 
 运行: uv run python tests/smoke_offline.py   （全绿 exit 0）
 """
@@ -125,6 +144,21 @@ atexit.register(shutil.rmtree, _SMOKE_BASE, ignore_errors=True)
 # 重新引入机器差异）。目录本体内不放任何 fixture 文件。
 _SMOKE_STRAT_DIR = Path(tempfile.mkdtemp(prefix="hexaram_smoke_strat_base_"))
 atexit.register(shutil.rmtree, _SMOKE_STRAT_DIR, ignore_errors=True)
+
+# 海斗数据隔离基线（海斗为主案 20261207）：并行开发正往真实 data/cache/
+# haidou/ 写缓存，开发机也可能带着它——而海斗与套路不同：知识库是**构造时
+# 一次性读入**海斗出装事实（套路懒加载、可在 runner 第一行再切，海斗不行），
+# 凡「本机有没有缓存」都会改变 kb 的出装事实与 [OK] 行计数，冒烟失去可复
+# 现性。因此必须在本文件模块级 kb = KnowledgeBase() 之前建空临时目录并
+# set_dir：模块级 kb 与各测试构造的 KnowledgeBase() 默认都指向空基线；第
+# 26 节需要的海斗夹具自行 set_dir 注入自己的临时目录，finally 切回本基线
+# （不是 reset()——那会回到真实缓存目录，重新引入机器差异）。runner 入口
+# 第一行再 set_dir 一次（防前一个测试泄漏）。目录本体内不放任何文件。
+_SMOKE_HAIDOU_DIR = Path(tempfile.mkdtemp(prefix="hexaram_smoke_haidou_base_"))
+atexit.register(shutil.rmtree, _SMOKE_HAIDOU_DIR, ignore_errors=True)
+
+from hexa.knowledge import haidou as _haidou_base
+_haidou_base.set_dir(_SMOKE_HAIDOU_DIR)
 
 PASS, FAIL = [], []
 
@@ -7681,7 +7715,7 @@ def test_strategies_system2_context():
         check("SYSTEM_PROMPT 含铁律 6 关键句（仅作参考/已过白名单/不破锚点）",
               "《套路参考》" in _s2.SYSTEM_PROMPT
               and "已过白名单" in _s2.SYSTEM_PROMPT
-              and "OP.GG 锚点" in _s2.SYSTEM_PROMPT)
+              and "锚点（《出装事实》）" in _s2.SYSTEM_PROMPT)
         new_schema = _s2.SYSTEM_PROMPT[
             _s2.SYSTEM_PROMPT.index("输出 JSON schema"):]
         check("输出 JSON schema 段与快照逐字一致（schema 段防漂移）",
@@ -8128,12 +8162,1196 @@ def test_strategies_refresh_chain_and_desc_fallback():
           and "可以顺" in readme)
 
 
+def _write_haidou_fixture(tmp) -> dict:
+    """海斗出装夹具（海斗为主案 20261207，[30]/[31] 两节共用）：写临时目录。
+
+    夹具英雄取 data/champions.json 真实存在的英雄（回退英雄可与「无海斗
+    缓存」的模块级 kb 逐字段对比）：
+    - 疾风剑豪 yasuo：2 流派（暴击流 50000 / 法术流 20000）→ 海斗为主。
+      暴击流出门 4×长剑重复件、鞋标 routeBoots、常配海克斯三档（假名与
+      查无 id 跳过）；winRate/pickRate 原样放夹具里，装载必须剥离。
+    - 寒冰射手 ashe：1 流派、不在特玩 index → 默认数据回退 OP.GG。
+    - 迅捷斥候 teemo：1 流派但在特玩 index → 海斗为主；特玩必备海克斯
+      真名（混 1 假名被滤）、推荐出装真实 DD 装备名（混 1 假名被滤）。
+    - 黑暗之女 annie：英雄文件坏 JSON → 回退且不崩构造。
+    - 九尾妖狐 ahri：唯一流派核心全非法 → 整套丢弃 → 无合法流派回退。
+    - 皎月女神 diana：2 流派同一套出门（去重后仅 1 组）+ 平票核心 →
+      海斗主源（[31] 出门兜底补足与 path 平票口径断言用）。
+    返回真名/假名清单（good1..good5 / prio_pool / fake_aug / fake_aug2 /
+    fake_item），供两节断言取用。
+    """
+    import json as _json
+    names = sorted(kb.augment_names)
+    good1, good2, good3, good4, good5 = names[:5]
+    prio_pool = names[5:14]          # 9 个真名：过滤 1 假名后剩 8，吃满 ≤8 上限
+    fake_aug = "海斗不在白名单的假海克斯甲"
+    fake_aug2 = "海斗不在白名单的假海克斯乙"
+    fake_item = "海斗不存在的假装备甲"
+
+    def _dump(rel, obj):
+        path = tmp / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+
+    def _e(name, source=None):
+        entry = {"id": 1, "name": name}
+        if source is not None:
+            entry["source"] = source
+        return entry
+
+    _dump("index.json", {
+        "schemaVersion": 1,
+        "site": {"title": "海斗一图流", "version": "16.99",
+                 "dataDate": "2026-12-06", "guideCount": 6},
+        "guides": [
+            {"id": 1, "slug": "yasuo", "riotId": "Yasuo", "name": "亚索",
+             "title": "疾风剑豪"},
+            {"id": 2, "slug": "ashe", "riotId": "Ashe", "name": "艾希",
+             "title": "寒冰射手"},
+            {"id": 3, "slug": "teemo", "riotId": "Teemo", "name": "提莫",
+             "title": "迅捷斥候"},
+            {"id": 4, "slug": "annie", "riotId": "Annie", "name": "安妮",
+             "title": "黑暗之女"},
+            {"id": 5, "slug": "ahri", "riotId": "Ahri", "name": "阿狸",
+             "title": "九尾妖狐"},
+            {"id": 6, "slug": "diana", "riotId": "Diana", "name": "黛安娜",
+             "title": "皎月女神"},
+        ],
+        "_fetched_at": "2026-12-07",
+    })
+    _dump("special_plays/index.json", {
+        "schemaVersion": 1, "designVersion": "v0.1.0",
+        "heroCount": 2, "methodCount": 2,
+        "entries": [
+            {"slug": "teemo", "entrySubtitle": "平A流提莫", "methodCount": 1},
+            {"slug": "ahri", "entrySubtitle": "假核心九尾", "methodCount": 1},
+        ]})
+    _dump("resources/augments.json", {
+        "9001": {"id": 9001, "name": good1, "rarity": "prismatic", "icon": ""},
+        "9002": {"id": 9002, "name": good2, "rarity": "gold", "icon": ""},
+        "9003": {"id": 9003, "name": good3, "rarity": "silver", "icon": ""},
+        "9004": {"id": 9004, "name": good4, "rarity": "gold", "icon": ""},
+        "9005": {"id": 9005, "name": good5, "rarity": "prismatic", "icon": ""},
+        "9006": {"id": 9006, "name": fake_aug, "rarity": "prismatic", "icon": ""},
+    })
+    # 甲（疾风剑豪/yasuo）：2 流派 → 海斗为主；暴击流出门装 4×长剑重复件，
+    # 鞋标 routeBoots；winRate/pickRate 原样放在夹具里，装载必须剥离
+    _dump("heroes/yasuo.json", {
+        "schemaVersion": 1,
+        "hero": {"id": 157, "slug": "yasuo", "riotId": "Yasuo", "name": "亚索",
+                 "title": "疾风剑豪", "aliases": [], "roles": [],
+                 "abilities": [
+                     {"key": "Q", "name": "斩钢闪", "description": "", "icon": ""},
+                     {"key": "W", "name": "风之障壁", "description": "", "icon": ""},
+                     {"key": "E", "name": "踏前斩", "description": "", "icon": ""},
+                     {"key": "R", "name": "狂风绝息斩", "description": "", "icon": ""}]},
+        "ranking": {}, "build": {}, "defaultBuildKey": "crit",
+        "builds": [
+            {"key": "crit", "name": "暴击流", "sampleCount": 50000,
+             "lowSampleWarning": False, "pickRate": 0.5, "winRate": 0.5,
+             "coreProfile": {"itemIds": [1, 2, 3]}, "starter": {},
+             "skillOrder": "Q>W>E", "estimated": None,
+             "items": {
+                 "starter": [_e("长剑"), _e("长剑"), _e("长剑"), _e("长剑")],
+                 "core": [_e("无尽之刃", "coreProfile"), _e("饮血剑", "coreProfile"),
+                          _e("收集者", "coreProfile")],
+                 "recommended": [_e("无尽之刃", "coreProfile"), _e("饮血剑", "coreProfile"),
+                                 _e("收集者", "coreProfile"), _e("疾行之靴", "routeBoots"),
+                                 _e("守护天使", "routeLater"), _e("裂隙制造者", "routeLater")]},
+             "augments": {"prismatic": []},
+             "augmentScores": {"segment": "all", "minGames": 300, "flowMin": 100,
+                               "prismatic": [{"id": 9003, "rank": 3},
+                                             {"id": 9001, "rank": 1},
+                                             {"id": 9006, "rank": 2},
+                                             {"id": 9002, "rank": 4}],
+                               "gold": [{"id": 9999, "rank": 1},
+                                        {"id": 9004, "rank": 2}],
+                               "silver": [{"id": 9005, "rank": 1}]}},
+            {"key": "ap", "name": "法术流", "sampleCount": 20000,
+             "skillOrder": "Q>E>W",
+             "items": {
+                 "starter": [_e("遗失的章节")],
+                 "core": [_e("卢登的回声", "coreProfile"), _e("影焰", "coreProfile"),
+                          _e("灭世者的死亡之帽", "coreProfile")],
+                 "recommended": [_e("卢登的回声", "coreProfile"), _e("影焰", "coreProfile"),
+                                 _e("灭世者的死亡之帽", "coreProfile"),
+                                 _e("法师之靴", "routeBoots"),
+                                 _e("虚空之杖", "routeLater")]},
+             "augmentScores": {"prismatic": [{"id": 9002, "rank": 1}],
+                               "gold": [], "silver": []}},
+        ],
+        "summonerSpells": [], "skillOrder": "Q>W>E", "items": {},
+        "augments": {}, "gameplay": {}, "legacy": {},
+    })
+    # 乙（寒冰射手/ashe）：1 流派、不在特玩 index → 默认数据回退 OP.GG
+    _dump("heroes/ashe.json", {
+        "schemaVersion": 1,
+        "hero": {"id": 22, "slug": "ashe", "riotId": "Ashe", "name": "艾希",
+                 "title": "寒冰射手", "aliases": [], "roles": [], "abilities": []},
+        "ranking": {}, "build": {}, "defaultBuildKey": "crit",
+        "builds": [{"key": "crit", "name": "暴击流", "sampleCount": 20000,
+                    "skillOrder": "Q>W>E",
+                    "items": {"starter": [_e("多兰之刃")],
+                              "core": [_e("无尽之刃", "coreProfile"),
+                                       _e("饮血剑", "coreProfile"),
+                                       _e("守护天使", "coreProfile")],
+                              "recommended": [_e("无尽之刃", "coreProfile"),
+                                              _e("饮血剑", "coreProfile"),
+                                              _e("守护天使", "coreProfile"),
+                                              _e("狂徒铠甲", "routeLater")]},
+                    "augmentScores": {"prismatic": [{"id": 9001, "rank": 1}],
+                                      "gold": [], "silver": []}}],
+        "summonerSpells": [], "skillOrder": "Q>W>E", "items": {},
+        "augments": {}, "gameplay": {}, "legacy": {},
+    })
+    # 丙（迅捷斥候/teemo）：1 流派但在特玩 index → 海斗为主；推荐出装与
+    # 特玩清单里混非法名，装载必须过滤
+    _dump("heroes/teemo.json", {
+        "schemaVersion": 1,
+        "hero": {"id": 17, "slug": "teemo", "riotId": "Teemo", "name": "提莫",
+                 "title": "迅捷斥候", "aliases": [], "roles": [], "abilities": []},
+        "ranking": {}, "build": {}, "defaultBuildKey": "on_hit",
+        "builds": [{"key": "on_hit", "name": "攻速特效流", "sampleCount": 30000,
+                    "skillOrder": "E>Q>W",
+                    "items": {"starter": [_e("多兰之戒")],
+                              "core": [_e("纳什之牙", "coreProfile"),
+                                       _e("卢登的回声", "coreProfile"),
+                                       _e("灭世者的死亡之帽", "coreProfile")],
+                              "recommended": [_e("纳什之牙", "coreProfile"),
+                                              _e("卢登的回声", "coreProfile"),
+                                              _e("灭世者的死亡之帽", "coreProfile"),
+                                              _e("法师之靴", "routeBoots"),
+                                              _e(fake_item, "routeLater"),
+                                              _e("虚空之杖", "routeLater")]},
+                    "augmentScores": {"prismatic": [{"id": 9001, "rank": 1}],
+                                      "gold": [], "silver": []}}],
+        "summonerSpells": [], "skillOrder": "E>Q>W", "items": {},
+        "augments": {}, "gameplay": {}, "legacy": {},
+    })
+    _dump("special_plays/teemo.json", {
+        "schemaVersion": 1, "designVersion": "v0.1.0",
+        "hero": {"id": 17, "slug": "teemo", "name": "提莫", "title": "迅捷斥候"},
+        "entrySubtitle": "平A流提莫", "status": "confirmed",
+        "categories": [{"id": "confirmed-special", "label": "特殊玩法",
+                        "methods": [{"id": "method-01", "name": "平A流提莫",
+                                     "tabLabel": "平A流提莫",
+                                     "summary": "特效流打法说明",
+                                     "requiredAugments": [good1, fake_aug2],
+                                     "priorityAugments": prio_pool + [fake_aug2],
+                                     "recommendedItems": ["纳什之牙", fake_item,
+                                                          "虚空之杖"]}]}]})
+    # 丁（黑暗之女/annie）：英雄文件坏 JSON → 回退，构造不抛异常
+    (tmp / "heroes" / "annie.json").write_text("{oops corrupt", encoding="utf-8")
+    # 戊（九尾妖狐/ahri）：1 流派核心全非法 → 整套丢弃 → 无合法流派 → 回退
+    _dump("heroes/ahri.json", {
+        "schemaVersion": 1,
+        "hero": {"id": 103, "slug": "ahri", "riotId": "Ahri", "name": "阿狸",
+                 "title": "九尾妖狐", "aliases": [], "roles": [], "abilities": []},
+        "ranking": {}, "build": {}, "defaultBuildKey": "burst",
+        "builds": [{"key": "burst", "name": "爆发流", "sampleCount": 10000,
+                    "skillOrder": "Q>W>E",
+                    "items": {"starter": [_e("布甲")],
+                              "core": [_e("海斗假核心甲", "coreProfile"),
+                                       _e("海斗假核心乙", "coreProfile"),
+                                       _e("海斗假核心丙", "coreProfile")],
+                              "recommended": [_e("海斗假核心甲", "coreProfile"),
+                                              _e("海斗假核心乙", "coreProfile"),
+                                              _e("海斗假核心丙", "coreProfile"),
+                                              _e("法师之靴", "routeBoots")]},
+                    "augmentScores": {"prismatic": [{"id": 9001, "rank": 1}],
+                                      "gold": [], "silver": []}}],
+        "summonerSpells": [], "skillOrder": "Q>W>E", "items": {},
+        "augments": {}, "gameplay": {}, "legacy": {},
+    })
+    # 己（皎月女神/diana）：2 流派同一套出门（去重后仅 1 组）→ 海斗主源，
+    # T3 CR 修复案的出门兜底与 path 平票口径断言用；流派 1 核心
+    # [红水晶(坦), 卢登的回声(法), 法师之靴(无倾向)] 平票——插入序计票
+    # 取 tank（与锚门同口径；旧预置 dict 口径平票恒取 ap）
+    _dump("heroes/diana.json", {
+        "schemaVersion": 1,
+        "hero": {"id": 131, "slug": "diana", "riotId": "Diana",
+                 "name": "黛安娜", "title": "皎月女神", "aliases": [],
+                 "roles": [], "abilities": []},
+        "ranking": {}, "build": {}, "defaultBuildKey": "voting",
+        "builds": [
+            {"key": "voting", "name": "平票流", "sampleCount": 30000,
+             "skillOrder": "Q>W>E",
+             "items": {"starter": [_e("长剑")],
+                       "core": [_e("红水晶", "coreProfile"),
+                                _e("卢登的回声", "coreProfile"),
+                                _e("法师之靴", "coreProfile")],
+                       "recommended": [_e("红水晶", "coreProfile"),
+                                       _e("卢登的回声", "coreProfile"),
+                                       _e("法师之靴", "routeBoots"),
+                                       _e("虚空之杖", "routeLater")]},
+             "augmentScores": {"prismatic": [{"id": 9001, "rank": 1}],
+                               "gold": [], "silver": []}},
+            {"key": "std", "name": "标准流", "sampleCount": 8000,
+             "skillOrder": "Q>E>W",
+             "items": {"starter": [_e("长剑")],
+                       "core": [_e("卢登的回声", "coreProfile"),
+                                _e("影焰", "coreProfile"),
+                                _e("灭世者的死亡之帽", "coreProfile")],
+                       "recommended": [_e("卢登的回声", "coreProfile"),
+                                       _e("影焰", "coreProfile"),
+                                       _e("灭世者的死亡之帽", "coreProfile"),
+                                       _e("法师之靴", "routeBoots")]},
+             "augmentScores": {"prismatic": [{"id": 9001, "rank": 1}],
+                               "gold": [], "silver": []}}],
+        "summonerSpells": [], "skillOrder": "Q>W>E", "items": {},
+        "augments": {}, "gameplay": {}, "legacy": {},
+    })
+    return {"good1": good1, "good2": good2, "good3": good3, "good4": good4,
+            "good5": good5, "prio_pool": prio_pool, "fake_aug": fake_aug,
+            "fake_aug2": fake_aug2, "fake_item": fake_item}
+
+
+def test_haidou_build_source():
+    """海斗出装主源（海斗为主案 20261207，docstring 覆盖清单第 26 条）：
+    临时目录夹具（_write_haidou_fixture 两节共用；夹具英雄取
+    data/champions.json 真实存在的英雄，回退英雄可与「无海斗缓存」的
+    模块级 kb 逐字段对比）——
+    ①加载器本体：available/version/special_play_slugs/is_primary 口径
+      （≥2 流派或有特玩页；单流派且无特玩=默认数据回退 OP.GG，用户拍板）；
+    ②kb 叠加装载：甲（2 流派，出门装 4×长剑重复件 + routeBoots 鞋）海斗
+      为主——core_builds 样本量降序且组内=items.core 序 / 出门装重复件
+      保留+流派序去重+sources 对齐 / boots 取 routeBoots / skill_priority
+      由默认流派 "Q>W>E" 推导「主Q副W」/ 常配海克斯 rank 升序取 4、经
+      resources/augments.json 解析名并过白名单（假名与查无 id 跳过）；
+    ③丙（1 流派但在特玩 index）：特玩必备海克斯过白名单 / 常配过滤假名后
+      吃满 ≤8 上限 / 推荐出装剔除非法装备名 / flow.items 剔除非法件；
+    ④回退：乙（单流派无特玩）与无缓存取数逐字段一致；丁（坏 JSON 英雄
+      文件）不崩构造；戊（唯一流派核心全非法整套丢弃→无合法流派）回退；
+    ⑤builds_patch/builds_fetched 仍只反映 OP.GG；版本字段取夹具；计数
+      正确；归一化结果递归无胜率/选取率键；set_dir(空目录) 重建后全部
+      build_source 为空且取数与无缓存一致。结束 finally 切回冒烟海斗
+      基线目录（海斗为主案 20261207：不 reset 回真实缓存目录）。"""
+    print("\n[30] 海斗出装主源（海斗为主案 20261207，覆盖清单第 26 条）")
+    import tempfile
+
+    from hexa.knowledge import haidou as hd
+    from hexa.knowledge.kb import KnowledgeBase as _KB
+
+    tmp = Path(tempfile.mkdtemp(prefix="smoke_haidou_"))
+    fx = _write_haidou_fixture(tmp)
+    good1, good2, good3, good4, good5 = (fx["good1"], fx["good2"],
+                                         fx["good3"], fx["good4"], fx["good5"])
+    prio_pool = fx["prio_pool"]
+
+    # 模块级 kb 构造于海斗隔离基线（空目录）＝「无海斗缓存」参照
+    base = {
+        "ashe_build": kb.build_for("寒冰射手"),
+        "ashe_pool": kb.core_item_pool("寒冰射手"),
+        "ashe_starters": kb.starter_combos("寒冰射手"),
+        "ashe_skill": kb.skill_advice("寒冰射手"),
+        "annie_build": kb.build_for("黑暗之女"),
+        "ahri_build": kb.build_for("九尾妖狐"),
+        "patch": kb.builds_patch,
+        "fetched": kb.builds_fetched,
+    }
+    hd.reset_stats()
+    try:
+        hd.set_dir(tmp)
+        kb_h = _KB()
+
+        # ---- ① 加载器本体 ----
+        check("加载器：available/version 读夹具 index（含 _fetched_at）",
+              hd.available() and hd.version() == {"version": "16.99",
+                                                  "data_date": "2026-12-06",
+                                                  "fetched_at": "2026-12-07"},
+              str(hd.version()))
+        check("加载器：special_play_slugs 读特玩 index",
+              hd.special_play_slugs() == {"teemo", "ahri"},
+              str(hd.special_play_slugs()))
+        check("加载器：is_primary 口径（≥2 流派或有特玩页；单流派无特玩=默认数据）",
+              hd.is_primary({"builds": [{}, {}]}, False)
+              and hd.is_primary({"builds": [{}]}, True)
+              and not hd.is_primary({"builds": [{}]}, False)
+              and not hd.is_primary({}, False))
+        check("加载器：slug 不在 index → build_facts None",
+              hd.build_facts("nunu", kb.valid_item, kb.valid_augment) is None)
+
+        # ---- ② 甲：海斗为主，归一化事实 ----
+        check("装载：甲（2 流派）海斗为主 + 标签",
+              kb_h.build_source("疾风剑豪") == "haidou"
+              and kb_h.build_source_label("疾风剑豪") == "海斗",
+              kb_h.build_source("疾风剑豪"))
+        facts = kb_h.haidou_facts("疾风剑豪")
+        check("归一化：来源/版本/日期/键名齐全（builds 键内同引用）",
+              facts is not None
+              and facts.get("source") == "haidou"
+              and facts.get("patch") == "16.99"
+              and facts.get("fetched_at") == "2026-12-06"
+              and facts.get("hero_cn") == "疾风剑豪"
+              and facts.get("slug") == "yasuo"
+              and kb_h.build_for("疾风剑豪") is facts,
+              str(facts)[:160] if facts else "")
+        check("归一化：core_builds 样本量降序且组内=items.core 顺序",
+              facts is not None
+              and facts.get("core_builds") == [["无尽之刃", "饮血剑", "收集者"],
+                                               ["卢登的回声", "影焰",
+                                                "灭世者的死亡之帽"]],
+              str((facts or {}).get("core_builds")))
+        check("归一化：出门装重复件保留 + 流派序去重 + sources 对齐流派名",
+              facts is not None
+              and facts.get("starter_items") == [["长剑", "长剑", "长剑", "长剑"],
+                                                 ["遗失的章节"]]
+              and facts.get("starter_sources") == ["暴击流", "法术流"],
+              str((facts or {}).get("starter_items")))
+        check("归一化：boots 取 routeBoots 件并按流派序去重",
+              facts is not None
+              and facts.get("boots") == [["疾行之靴"], ["法师之靴"]],
+              str((facts or {}).get("boots")))
+        advice = kb_h.skill_advice("疾风剑豪")
+        check("归一化：skill_priority 由默认流派 Q>W>E 推导主Q副W + 技能名",
+              advice["priority"] == "主Q副W" and advice["order"] == []
+              and advice["names"] == {"Q": "斩钢闪", "W": "风之障壁",
+                                      "E": "踏前斩", "R": "狂风绝息斩"},
+              str(advice))
+        flows = (facts or {}).get("flows") or []
+        check("归一化：flows 样本量降序 + 形状齐全（重复出门装保留在内）",
+              len(flows) == 2
+              and flows[0]["key"] == "crit" and flows[0]["name"] == "暴击流"
+              and flows[0]["sample_count"] == 50000
+              and flows[0]["estimated"] is False
+              and flows[0]["items"] == ["无尽之刃", "饮血剑", "收集者",
+                                        "疾行之靴", "守护天使", "裂隙制造者"]
+              and flows[0]["starter"] == ["长剑", "长剑", "长剑", "长剑"]
+              and flows[0]["skill_order"] == "Q>W>E"
+              and flows[1]["key"] == "ap" and flows[1]["sample_count"] == 20000
+              and flows[1]["starter"] == ["遗失的章节"],
+              str(flows)[:300])
+        check("归一化：常配海克斯 rank 升序取 4、resources 解析名、过白名单"
+              "（假名与查无 id 跳过）",
+              flows and flows[0]["augments"] == {"prismatic": [good1, good3, good2],
+                                                 "gold": [good4],
+                                                 "silver": [good5]}
+              and flows[1]["augments"] == {"prismatic": [good2],
+                                           "gold": [], "silver": []},
+              str(flows[0]["augments"]) if flows else "")
+
+        # ---- ③ 丙：特玩过滤 ----
+        tfacts = kb_h.haidou_facts("迅捷斥候")
+        check("装载：丙（1 流派 + 特玩页）海斗为主",
+              kb_h.build_source("迅捷斥候") == "haidou" and tfacts is not None,
+              kb_h.build_source("迅捷斥候"))
+        sp = (tfacts or {}).get("special_plays") or []
+        check("特玩：保持站点顺序 + 必备海克斯过白名单",
+              len(sp) == 1 and sp[0]["name"] == "平A流提莫"
+              and sp[0]["summary"] == "特效流打法说明"
+              and sp[0]["required_augments"] == [good1], str(sp))
+        check("特玩：常配海克斯过滤假名后吃满 ≤8 上限",
+              bool(sp) and sp[0]["priority_augments"] == prio_pool[:8],
+              str(sp[0]["priority_augments"]) if sp else "")
+        check("特玩：推荐出装剔除非法装备名",
+              bool(sp) and sp[0]["recommended_items"] == ["纳什之牙", "虚空之杖"],
+              str(sp[0]["recommended_items"]) if sp else "")
+        check("归一化：flow.items 剔除非法件后余 5（core 3 件合法不弃流派）",
+              tfacts is not None
+              and tfacts["flows"][0]["items"] == ["纳什之牙", "卢登的回声",
+                                                  "灭世者的死亡之帽", "法师之靴",
+                                                  "虚空之杖"],
+              str(tfacts["flows"][0]["items"]) if tfacts else "")
+
+        # ---- ④ 回退路径 ----
+        check("装载：乙（单流派无特玩=默认数据）回退 OP.GG 且取数与无缓存逐字段一致",
+              kb_h.build_source("寒冰射手") == "opgg"
+              and kb_h.build_source_label("寒冰射手") == "OP.GG"
+              and kb_h.build_for("寒冰射手") == base["ashe_build"]
+              and kb_h.core_item_pool("寒冰射手") == base["ashe_pool"]
+              and kb_h.starter_combos("寒冰射手") == base["ashe_starters"]
+              and kb_h.skill_advice("寒冰射手") == base["ashe_skill"],
+              kb_h.build_source("寒冰射手"))
+        check("装载：丁（坏 JSON 英雄文件）不崩构造且回退 OP.GG",
+              kb_h.build_source("黑暗之女") == "opgg"
+              and kb_h.build_for("黑暗之女") == base["annie_build"],
+              kb_h.build_source("黑暗之女"))
+        check("装载：戊（唯一流派核心全非法整套丢弃→无合法流派）回退 OP.GG",
+              kb_h.build_source("九尾妖狐") == "opgg"
+              and kb_h.build_for("九尾妖狐") == base["ahri_build"]
+              and kb_h.haidou_facts("九尾妖狐") is None,
+              kb_h.build_source("九尾妖狐"))
+
+        # ---- ⑤ 版本/计数/合规 ----
+        check("装载：builds_patch/builds_fetched 仍只反映 OP.GG（不变成夹具版本）",
+              kb_h.builds_patch == base["patch"]
+              and kb_h.builds_fetched == base["fetched"],
+              f"{kb_h.builds_patch}/{kb_h.builds_fetched}")
+        check("装载：版本三元组取夹具 + 主源/回退计数正确（primary=3, fallback=3）",
+              kb_h.haidou_version == "16.99"
+              and kb_h.haidou_data_date == "2026-12-06"
+              and kb_h.haidou_fetched_at == "2026-12-07"
+              and kb_h.haidou_counts == {"primary": 3, "fallback": 3},
+              str(kb_h.haidou_counts))
+
+        def _has_rate_key(obj):
+            # 合规红线：归一化结果任何层级不得出现胜率/选取率/流向差键
+            if isinstance(obj, dict):
+                return any(any(b in str(k).lower() for b in
+                               ("winrate", "pickrate", "flowdelta"))
+                           or _has_rate_key(v) for k, v in obj.items())
+            if isinstance(obj, list):
+                return any(_has_rate_key(x) for x in obj)
+            return False
+
+        check("合规：归一化结果递归无 winRate/pickRate/flowDelta 等键"
+              "（夹具原样带 0.5，装载须剥离）",
+              all(not _has_rate_key(f) for f in kb_h.haidou.values()))
+        stats = hd.validation_stats()
+        check("装载：名字校验丢弃计数与夹具设计一致（装备 5 / 海克斯 3；"
+              "查无 id 无名字可校验不计）",
+              stats == {"items": 5, "augments": 3}, str(stats))
+
+        # ---- 无缓存重建：与现状一致 ----
+        hd.set_dir(Path(tempfile.mkdtemp(prefix="smoke_haidou_empty_")))
+        kb_none = _KB()
+        heroes5 = ("疾风剑豪", "寒冰射手", "迅捷斥候", "黑暗之女", "九尾妖狐")
+        check("无缓存：无英雄标海斗源（有 OP.GG 出装者为 opgg，来源不残留）"
+              " + 计数/版本归零 + 乙取数与无缓存一致",
+              all(kb_none.build_source(h) == "opgg" for h in heroes5)
+              and kb_none.build_source_label("疾风剑豪") == "OP.GG"
+              and kb_none.haidou_counts == {"primary": 0, "fallback": 0}
+              and kb_none.haidou_version == "" and kb_none.haidou_data_date == ""
+              and kb_none.haidou_fetched_at == ""
+              and kb_none.haidou_facts("疾风剑豪") is None
+              and kb_none.build_for("寒冰射手") == base["ashe_build"]
+              and kb_none.core_item_pool("寒冰射手") == base["ashe_pool"]
+              and kb_none.starter_combos("寒冰射手") == base["ashe_starters"]
+              and kb_none.skill_advice("寒冰射手") == base["ashe_skill"])
+    finally:
+        # 海斗为主案 20261207：切回冒烟海斗基线目录而非 reset()——后者会
+        # 回到真实缓存目录，重新引入「本机有没有缓存」的机器差异
+        hd.set_dir(_SMOKE_HAIDOU_DIR)
+
+
+def test_haidou_system2_facts():
+    """海斗接入 System2 + 规则引擎来源文案（海斗为主案 20261207，覆盖清单
+    第 26 条）：共用 _write_haidou_fixture 夹具（临时目录注入，结束 finally
+    切回冒烟海斗基线）——
+    ①《海斗出装事实》块：来源行/流派名/常配海克斯/特玩名与必备齐全、无
+      胜率选取率、重复出门件「名×n」、估算流派「站方标注估算」、超过 5 套
+      流派只列 5 套、空段省略（_FactsKB 代理注入估算/超量事实）；
+    ②回退英雄：_fmt_builds 输出与「无海斗缓存」逐字节相同，system prompt
+      不拼 HAIDOU_LINK_RULE；海斗为主英雄 system prompt 拼铁律 7；
+    ③generate 端到端（FakeClient canned 合法 ctx）：海斗为主 source=ai、
+      user prompt 含《海斗出装事实》与「数据版本：海斗 16.99」；回退英雄
+      仍《OP.GG 数据》标题；
+    ④锚门（validate_and_clean）：前三件=流派核心三件 → 保留；前三件取自
+      同一套特殊玩法推荐出装 → 放行（代理注入特玩事实）；混入锚外装备
+      （锚池外且不属同一套特玩）→ 整条丢弃；全弃 → LLMError 且文案为
+      中性「前三件未锚出装事实」；
+    ⑤rule_context：海斗为主 builds=流派名+完整出装序（≤4 套）、opening
+      when=流派名、links 置顶特玩必备海克斯；回退英雄输出与现状逐字节
+      相同（名字仍 "OP.GG高频1"）；
+    ⑥同源同参：同一夹具 kb 下 generate 成功路径与降级路径（空 script）
+      的出装事实同源，降级 builds 名字全部来自海斗流派名；
+    ⑦规则引擎文案：海斗为主下一件/出门组合理由「海斗 高频」且无 OP.GG，
+      回退英雄仍「OP.GG 高频」；
+    ⑧合规：海斗为主英雄完整 user prompt 无「数字%」胜率/选取率；
+    ⑨CR 修复回归（20261207）：多流派同一套出门的英雄 rule_context 出门
+      兜底补足 ≥2 组（第 1 组仍海斗组合）、平票核心 path 与锚门同口径
+      （_vote_path 插入序计票）、rule_context 回灌 validate_and_clean
+      不抛且方案保留。"""
+    print("\n[31] 海斗接入 System2 + 规则引擎来源文案（海斗为主案 20261207）")
+    import json as _json
+    import re as _re
+    import tempfile
+
+    from hexa.ai import system2 as _s2
+    from hexa.ai.client import LLMError as _LLMError
+    from hexa.knowledge import haidou as hd
+    from hexa.knowledge.kb import KnowledgeBase as _KB
+
+    tmp = Path(tempfile.mkdtemp(prefix="smoke_haidou_s2_"))
+    fx = _write_haidou_fixture(tmp)
+    good1 = fx["good1"]
+    hd_hero, fb_hero, sp_hero = "疾风剑豪", "寒冰射手", "迅捷斥候"
+
+    class _SysCapClient(FakeClient):
+        """记录 system prompt 的 FakeClient（铁律 7 拼接断言用）"""
+
+        def __init__(self, script):
+            super().__init__(script)
+            self.systems = []
+
+        def chat(self, system, user, max_tokens=None, json_mode=True,
+                 purpose=""):
+            self.systems.append(system)
+            return super().chat(system, user, max_tokens, json_mode, purpose)
+
+    class _FactsKB:
+        """代理：仅替换 haidou_facts/build_for（估算/超 5 流派渲染与特玩
+        放行门断言用；其余查询透传内层 kb）"""
+
+        def __init__(self, inner, facts):
+            self._i, self._f = inner, facts
+
+        def __getattr__(self, a):
+            return getattr(self._i, a)
+
+        def haidou_facts(self, _h):
+            return self._f
+
+        def build_for(self, _h):
+            return self._f
+
+    try:
+        hd.set_dir(tmp)
+        kb_h = _KB()
+
+        # ---- ① 《海斗出装事实》块 ----
+        blk = _s2._fmt_builds(kb_h, hd_hero)
+        check("海斗块：来源行/流派名/核心/出装/出门×n/加点/常配海克斯齐全",
+              "来源：海斗数据站 版本 16.99（数据日期 2026-12-06）" in blk
+              and "1. 暴击流（50000 局）：" in blk
+              and "核心 无尽之刃+饮血剑+收集者" in blk
+              and "出装 无尽之刃、饮血剑、收集者、疾行之靴、守护天使、"
+                  "裂隙制造者" in blk
+              and "出门 长剑×4" in blk and "加点 Q>W>E" in blk
+              and "常配海克斯 棱彩:" in blk and "金色:" in blk
+              and "白银:" in blk, blk)
+        tblk = _s2._fmt_builds(kb_h, sp_hero)
+        check("海斗块：特玩段（站方维护/玩法名/必备真名/推荐出装/要点）",
+              "特殊玩法（站方人工维护，以必备海克斯为核心）" in tblk
+              and "- 平A流提莫：必备 " + good1 + "；优先 " in tblk
+              and "出装 纳什之牙、虚空之杖；要点 特效流打法说明" in tblk
+              and "出装 纳什之牙、卢登的回声、灭世者的死亡之帽、法师之靴、"
+                  "虚空之杖" in tblk, tblk)
+        check("海斗块：无胜率/选取率字样（合规红线）",
+              "胜率" not in blk and "选取率" not in blk
+              and "胜率" not in tblk and "选取率" not in tblk, "")
+        many_facts = {
+            "patch": "16.99", "fetched_at": "2026-12-06",
+            "flows": [{"name": f"流派{i}", "sample_count": 100 * (7 - i),
+                       "estimated": i == 1,
+                       "core": ["长剑", "多兰之刃", "红水晶"],
+                       "items": ["长剑", "红水晶", "长剑", "红水晶",
+                                 "长剑", "红水晶"],
+                       "starter": ["多兰之刃", "多兰之刃"],
+                       "skill_order": "Q>W>E",
+                       "augments": {"prismatic": [good1], "gold": [],
+                                    "silver": []}} for i in range(7)],
+            "special_plays": []}
+        many_blk = _s2._fmt_haidou(_FactsKB(kb_h, many_facts), hd_hero)
+        nums = [n for n in many_blk.split("\n") if _re.match(r"^\d+\. ", n)]
+        check("海斗块：估算流派带「站方标注估算」+ 重复出门件×n + 超 5 套只列 5",
+              "站方标注估算" in many_blk and "出门 多兰之刃×2" in many_blk
+              and len(nums) == 5, many_blk[:200])
+        check("海斗块：空段省略（无特玩事实不渲染特殊玩法段）",
+              "特殊玩法" not in many_blk, "")
+
+        # ---- ② 回退英雄：OP.GG 渲染逐字节同现状 + 铁律 7 按源拼接 ----
+        fb_blk = _s2._fmt_builds(kb_h, fb_hero)
+        check("回退英雄：_fmt_builds 与无海斗缓存逐字节相同",
+              fb_blk == _s2._fmt_builds(kb, fb_hero), fb_blk[:120])
+        affinity = [{"name": n, "bias": "ad", "note": "测试"}
+                    for n in kb_h.top_augments(hd_hero, 10)]
+        ctx_json = {
+            "briefing": "测试定调",
+            "augment_affinity": affinity,
+            "opening_items": [{"combo": ["长剑"], "when": "标准"},
+                              {"combo": ["红水晶"], "when": "防守"}],
+            "builds": [{"name": "海斗暴击", "path": "ad",
+                        "items": ["无尽之刃", "饮血剑", "收集者", "守护天使"],
+                        "note": "锚流派核心三件"}],
+            "skill_order": "主Q副W",
+            "augment_item_links": []}
+        cap_hd = _SysCapClient([_json.dumps(ctx_json)])
+        ctx_ai = _s2.generate(kb_h, rules, cap_hd, hd_hero, [hd_hero],
+                              ["黑暗之女"])
+        user_hd = cap_hd.calls[0]
+        check("generate 端到端：海斗为主 source=ai + 《海斗出装事实》块与版本行",
+              ctx_ai.source == "ai"
+              and "《海斗出装事实》" in user_hd
+              and "数据版本：海斗 16.99（数据日期 2026-12-06）" in user_hd
+              and "《OP.GG 数据》" not in user_hd,
+              f"{ctx_ai.source} {user_hd[:80]}")
+        check("system prompt：海斗为主拼 HAIDOU_LINK_RULE（其余同常量）",
+              cap_hd.systems[0] == _s2.SYSTEM_PROMPT + "\n"
+              + _s2.HAIDOU_LINK_RULE, cap_hd.systems[0][-80:])
+        # 回退英雄 canned：builds 取该英雄 OP.GG 首组核心（必过锚门）
+        fb_combo = kb_h.build_for(fb_hero)["core_builds"][0]
+        votes = {}
+        for n in fb_combo:
+            b = kb_h.item_path_bias(n)
+            if b:
+                votes[b] = votes.get(b, 0) + 1
+        fb_path = max(votes, key=votes.get) if votes else "ad"
+        fb_pool = kb_h.core_item_pool(fb_hero)
+        fb_items = list(fb_combo) + [n for n in fb_pool
+                                     if n not in fb_combo][:1]
+        ctx_json_fb = {
+            "briefing": "测试定调",
+            "augment_affinity": [{"name": n, "bias": "ad", "note": "测试"}
+                                 for n in kb_h.top_augments(fb_hero, 10)],
+            "opening_items": [{"combo": ["多兰之刃"], "when": "标准"},
+                              {"combo": ["红水晶"], "when": "防守"}],
+            "builds": [{"name": "主线", "path": fb_path,
+                        "items": fb_items, "note": ""}],
+            "skill_order": "主Q副W",
+            "augment_item_links": []}
+        cap_fb = _SysCapClient([_json.dumps(ctx_json_fb)])
+        ctx_fb = _s2.generate(kb_h, rules, cap_fb, fb_hero, [fb_hero],
+                              ["黑暗之女"])
+        user_fb = cap_fb.calls[0]
+        check("generate 端到端：回退英雄仍《OP.GG 数据》标题且无海斗版本行",
+              ctx_fb.source == "ai" and "《OP.GG 数据》" in user_fb
+              and "《海斗出装事实》" not in user_fb
+              and "数据版本：海斗" not in user_fb, user_fb[:80])
+        check("system prompt：回退英雄不含 HAIDOU_LINK_RULE（逐字节同常量）",
+              cap_fb.systems[0] == _s2.SYSTEM_PROMPT, "")
+
+        # ---- ④ 锚门：流派核心 / 特玩推荐出装放行 / 锚外整条丢弃 ----
+        base_gate = {
+            "augment_affinity": [{"name": n, "bias": "ap", "note": "t"}
+                                 for n in kb_h.top_augments(sp_hero, 10)],
+            "opening_items": [{"combo": ["多兰之戒"], "when": "标准"},
+                              {"combo": ["红水晶"], "when": "AP"}]}
+        gate_core = _s2.validate_and_clean(
+            {**base_gate, "builds": [{"name": "特效流", "path": "ap",
+                                      "items": ["纳什之牙", "卢登的回声",
+                                                "灭世者的死亡之帽", "虚空之杖"],
+                                      "note": ""}]}, kb_h, sp_hero)
+        check("锚门：前三件=流派核心三件 → 保留",
+              [b["items"][:3] for b in gate_core["builds"]]
+              == [["纳什之牙", "卢登的回声", "灭世者的死亡之帽"]],
+              str(gate_core["builds"]))
+        sp_facts = {
+            "patch": "16.99", "fetched_at": "2026-12-06",
+            "core_builds": [["长剑", "多兰之刃", "红水晶"]],
+            "flows": [{"name": "核心流", "sample_count": 1000,
+                       "estimated": False,
+                       "core": ["长剑", "多兰之刃", "红水晶"],
+                       "items": ["长剑", "多兰之刃", "红水晶", "守护天使"],
+                       "starter": [], "skill_order": "Q>W>E",
+                       "augments": {}}],
+            "special_plays": [{"name": "特玩甲", "summary": "s",
+                               "required_augments": [good1],
+                               "priority_augments": [],
+                               "recommended_items": ["纳什之牙",
+                                                     "瑞莱的冰晶节杖",
+                                                     "虚空之杖"]}]}
+        kb_sp = _FactsKB(kb_h, sp_facts)
+        gate_sp = _s2.validate_and_clean(
+            {**base_gate, "builds": [{"name": "特玩流", "path": "ad",
+                                      "items": ["纳什之牙", "瑞莱的冰晶节杖",
+                                                "虚空之杖", "长剑"],
+                                      "note": ""}]}, kb_sp, sp_hero)
+        check("锚门：前三件取自同一套特殊玩法的推荐出装 → 放行",
+              [b["name"] for b in gate_sp["builds"]] == ["特玩流"],
+              str(gate_sp["builds"]))
+        gate_mix = _s2.validate_and_clean(
+            {**base_gate, "builds": [
+                {"name": "锚外流", "path": "ap",
+                 "items": ["纳什之牙", "卢登的回声", "兰顿之兆"], "note": ""},
+                {"name": "合规流", "path": "ap",
+                 "items": ["纳什之牙", "卢登的回声", "灭世者的死亡之帽"],
+                 "note": ""}]}, kb_h, sp_hero)
+        check("锚门：混入锚外装备（锚池外且不属同一套特玩）→ 整条丢弃",
+              [b["name"] for b in gate_mix["builds"]] == ["合规流"],
+              str(gate_mix["builds"]))
+        try:
+            _s2.validate_and_clean(
+                {**base_gate, "builds": [{"name": "越界流", "path": "ap",
+                                          "items": ["纳什之牙", "卢登的回声",
+                                                    "兰顿之兆"], "note": ""}]},
+                kb_h, sp_hero)
+            gate_err = None
+        except _LLMError as e:
+            gate_err = str(e)
+        check("锚门：全部越界 → LLMError 且文案中性「前三件未锚出装事实」",
+              gate_err is not None and "builds" in gate_err
+              and "前三件未锚出装事实" in gate_err
+              and "OP.GG" not in gate_err, str(gate_err))
+
+        # ---- ⑤ rule_context 海斗分支 ----
+        rc_hd = _s2.rule_context(kb_h, hd_hero)
+        facts_hd = kb_h.haidou_facts(hd_hero)
+        flow_names = [f["name"] for f in facts_hd["flows"]]
+        check("降级 rule_context：builds=流派名+完整出装序（≤4 套）",
+              [b["name"] for b in rc_hd["builds"]] == flow_names
+              and rc_hd["builds"][0]["items"]
+              == facts_hd["flows"][0]["items"]
+              and len(rc_hd["builds"]) <= 4, str(rc_hd["builds"])[:160])
+        check("降级 rule_context：opening when=流派名（sources 对齐）",
+              [o["when"] for o in rc_hd["opening_items"]]
+              == ["暴击流", "法术流"], str(rc_hd["opening_items"]))
+        rc_sp = _s2.rule_context(kb_h, sp_hero)
+        check("降级 rule_context：links 置顶特玩必备海克斯（数据直出）",
+              rc_sp["augment_item_links"]
+              and rc_sp["augment_item_links"][0]["augment"] == good1
+              and rc_sp["augment_item_links"][0]["reason"] == "平A流提莫核心"
+              and rc_sp["augment_item_links"][0]["shift"].startswith("出装→"),
+              str(rc_sp["augment_item_links"]))
+        check("降级 rule_context：回退英雄输出与现状逐字节相同（名字仍 OP.GG高频1）",
+              _s2.rule_context(kb_h, fb_hero) == _s2.rule_context(kb, fb_hero)
+              and _s2.rule_context(kb_h, fb_hero)["builds"][0]["name"]
+              == "OP.GG高频1", "")
+
+        # ---- CR 修复回归（T3 CR 20261207）：出门兜底 + path 平票口径 ----
+        rc_d = _s2.rule_context(kb_h, "皎月女神")
+        check("出门兜底：多流派同一套出门的英雄补足 ≥2 组（第 1 组仍海斗）",
+              len(rc_d["opening_items"]) >= 2
+              and rc_d["opening_items"][0] == {"combo": ["长剑"],
+                                               "when": "平票流"}
+              and rc_d["opening_items"][1] == {"combo": ["多兰之刃"],
+                                               "when": "标准"},
+              str(rc_d["opening_items"]))
+        check("path 平票口径：rule_context 与锚门同源（平票取先出现 bias）",
+              rc_d["builds"][0]["path"] == "tank"
+              and rc_d["builds"][0]["path"]
+              == _s2._vote_path(["红水晶", "卢登的回声", "法师之靴"], kb_h),
+              str(rc_d["builds"][0]))
+        cleaned_d = _s2.validate_and_clean(rc_d, kb_h, "皎月女神")
+        check("回灌自洽：rule_context 全量过 validate_and_clean（方案保留）",
+              "平票流" in [b["name"] for b in cleaned_d["builds"]]
+              and cleaned_d["opening_items"][0]["when"] == "平票流",
+              str(cleaned_d["builds"]))
+
+        # ---- ⑥ 同源同参：成功与降级同一份海斗事实源 ----
+        cap_rule = FakeClient([])      # 空 script → "{}"×2 → 降级
+        ctx_dg = _s2.generate(kb_h, rules, cap_rule, hd_hero, [hd_hero],
+                              ["黑暗之女"])
+        check("同源同参：generate 成功/降级同源，降级 builds 名全来自流派名",
+              ctx_ai.source == "ai" and ctx_dg.source == "rule"
+              and kb_h.build_source(hd_hero) == "haidou"
+              and kb_h.haidou_facts(hd_hero) is not None
+              and {b["name"] for b in ctx_dg.builds} <= set(flow_names),
+              str([b["name"] for b in ctx_dg.builds]))
+
+        # ---- ⑦ 规则引擎来源文案 ----
+        re_h = RulesEngine(kb_h)
+        tp = ThreatProfile()
+        nc_hd = re_h.next_item_candidates([], "ad", tp, hero=hd_hero, limit=6)
+        check("规则引擎：海斗为主下一件理由「海斗 高频」且无 OP.GG",
+              nc_hd and any("海斗 高频" in c.reason for c in nc_hd)
+              and all("OP.GG" not in c.reason for c in nc_hd),
+              str([(c.name, c.reason) for c in nc_hd[:3]]))
+        nc_fb = re_h.next_item_candidates([], "ad", tp, hero=fb_hero, limit=6)
+        check("规则引擎：回退英雄下一件理由仍「OP.GG 高频」",
+              nc_fb and any("OP.GG 高频" in c.reason for c in nc_fb),
+              str([(c.name, c.reason) for c in nc_fb[:3]]))
+        oc_hd = re_h.opening_candidates(hd_hero)
+        check("规则引擎：海斗为主出门组合「海斗 高频出门组合」且无 OP.GG",
+              oc_hd and any("海斗 高频出门组合" in c.reason for c in oc_hd)
+              and all("OP.GG" not in c.reason for c in oc_hd),
+              str([(c.name, c.reason) for c in oc_hd[:3]]))
+        oc_fb = re_h.opening_candidates(fb_hero)
+        check("规则引擎：回退英雄出门组合理由仍 OP.GG 原文",
+              oc_fb and any("OP.GG 高频出门组合" in c.reason for c in oc_fb),
+              str([(c.name, c.reason) for c in oc_fb[:2]]))
+
+        # ---- ⑧ 合规守卫（卡面 OCR/官方描述里的机制百分比是数据直出
+        #      事实、覆盖清单第 13 条功能，不属胜率/选取率——红线只盯
+        #      出装事实块与版本行这两段海斗数据直出区） ----
+        hd_slice = user_hd[user_hd.index("《海斗出装事实》")
+                           :user_hd.index("《海克斯候选名单》")]
+        check("合规：海斗为主 user prompt 无胜率/选取率，海斗直出区无「数字%」",
+              "胜率" not in user_hd and "选取率" not in user_hd
+              and not _re.search(r"\d+(\.\d+)?%", hd_slice), user_hd[:80])
+    finally:
+        # 与 [30] 同口径：切回冒烟海斗基线目录（不 reset 回真实缓存）
+        hd.set_dir(_SMOKE_HAIDOU_DIR)
+
+
+def test_refresh_haidou_and_freshness():
+    """刷新链接海斗 + 双源新鲜度展示（海斗为主案 20261207，覆盖清单
+    第 27 条）：沿用读源码文本断言与 check() 的既有写法（不执行 app 主
+    流程，不真跑抓取脚本）——
+    ①源级：app 刷新任务体（_run_data_refresh 到 _start_data_refresh 之间）
+      jobs 块首位 fetch_haidou.py（不参与白名单派生，在 fetch_opgg_builds
+      之前）+ 启动日志段含「海斗出装」；main_window 磁贴标签「出装数据」
+      且 _render_freshness 段含「海斗」「OP.GG 兜底」「未缓存」；
+      settings_window 数据面板段含「海斗出装」；
+    ②行为级（无缓存，模块级 kb＝空基线）：GameSession.data_freshness()
+      新键全缺省（版本/日期空、available False、primary/fallback 0、
+      age None），原有键与语义不变；
+    ③行为级（夹具，_write_haidou_fixture 临时目录注入）：海斗版本/数据
+      日期/抓取日期直读夹具、主源 3 / 回退 3、available True、两个年龄均
+      为 int 且 ≥0（相对今天，不写死具体数）；
+    ④双龄口径互斥（T4 CR 第 1 轮）：把夹具 _fetched_at 改成 9 天前重建
+      kb——haidou_fetch_age_days 变 >7（黄标口径盯本地抓取）而
+      haidou_age_days 不变（数据日期只展示），证明两口径各取各的源。
+      结束 finally 切回冒烟海斗基线目录（不 reset 回真实缓存，
+      同 [30]/[31] 口径）。"""
+    print("\n[32] 刷新链接海斗 + 数据新鲜度双源展示（海斗为主案 20261207）")
+    import tempfile
+
+    from hexa.knowledge import haidou as hd
+    from hexa.knowledge.kb import KnowledgeBase as _KB
+
+    root = Path(__file__).resolve().parent.parent
+
+    # ---- ① 源级：刷新任务体 jobs + 启动日志 ----
+    app_src = (root / "app.py").read_text(encoding="utf-8")
+    body = app_src[app_src.index("def _run_data_refresh")
+                   :app_src.index("def _start_data_refresh")]
+    jobs_block = body[body.index("jobs = ["):]
+    jobs_block = jobs_block[:jobs_block.index("]]") + 2]
+    check("刷新链首位入链 fetch_haidou.py（在 fetch_opgg_builds 之前，"
+          "不参与白名单派生）",
+          "fetch_haidou.py" in jobs_block
+          and jobs_block.index("fetch_haidou.py")
+          < jobs_block.index("fetch_opgg_builds.py"), jobs_block)
+    boot = app_src[app_src.index("# 启动服务"):app_src.index("live.start()")]
+    check("启动日志含海斗出装段（版本+主源/回退 或 未缓存提示）",
+          "海斗出装" in boot, boot)
+
+    # ---- ① 源级：主窗双源文案 + 设置面板海斗行 ----
+    mw_src = (root / "hexa" / "ui" / "main_window.py").read_text(
+        encoding="utf-8")
+    rf_seg = mw_src[mw_src.index("def _render_freshness")
+                    :mw_src.index("def _poll_log")]
+    check("主窗出装磁贴标签改「出装数据」",
+          '("builds", "出装数据")' in mw_src, mw_src[:200])
+    check("主窗 _render_freshness 双源文案（海斗 / OP.GG 兜底 / 未缓存），"
+          "黄标口径引用 haidou_fetch_age_days",
+          "海斗" in rf_seg and "OP.GG 兜底" in rf_seg
+          and "未缓存" in rf_seg
+          and "haidou_fetch_age_days" in rf_seg, rf_seg[:200])
+    sw_src = (root / "hexa" / "ui" / "settings_window.py").read_text(
+        encoding="utf-8")
+    dp_seg = sw_src[sw_src.index("def _render_data_panel"):]
+    check("设置面板数据面板段含海斗出装状态（黄标取 haidou_fetched_at、"
+          "文案含缓存超 7 天）",
+          "海斗出装" in dp_seg and "haidou_fetched_at" in dp_seg
+          and "缓存超 7 天" in dp_seg, dp_seg[:200])
+
+    # ---- ② 行为级：无海斗缓存（模块级 kb 构造于空基线） ----
+    info = GameSession(kb, rules).data_freshness()
+    check("无缓存：data_freshness 海斗新键全缺省（含 fetch_age None）",
+          info.get("haidou_version") == ""
+          and info.get("haidou_data_date") == ""
+          and info.get("haidou_fetched_at") == ""
+          and info.get("haidou_available") is False
+          and info.get("haidou_primary") == 0
+          and info.get("opgg_fallback") == 0
+          and info.get("haidou_age_days") is None
+          and info.get("haidou_fetch_age_days") is None, str(info))
+    check("无缓存：原新鲜度键都在（语义不变）",
+          all(k in info for k in (
+              "dd_version", "date", "age_days", "builds_patch",
+              "builds_date", "strategies_date", "strategies_age",
+              "strategies_available")), str(sorted(info)))
+
+    # ---- ③ 行为级：夹具 kb（临时目录注入，finally 切回基线） ----
+    tmp = Path(tempfile.mkdtemp(prefix="smoke_haidou_fresh_"))
+    try:
+        hd.set_dir(tmp)
+        _write_haidou_fixture(tmp)
+        kb_h = _KB()
+        info_h = GameSession(kb_h, rules).data_freshness()
+        age_h = info_h.get("haidou_age_days")
+        check("夹具：海斗版本/日期/计数/可用直读 kb 装载结果",
+              info_h.get("haidou_version") == "16.99"
+              and info_h.get("haidou_data_date") == "2026-12-06"
+              and info_h.get("haidou_fetched_at") == "2026-12-07"
+              and info_h.get("haidou_primary") == 3
+              and info_h.get("opgg_fallback") == 3
+              and info_h.get("haidou_available") is True, str(info_h))
+        check("夹具：haidou_age_days 为 int 且 ≥0（数据日期相对今天）",
+              isinstance(age_h, int) and age_h >= 0, str(age_h))
+        fetch_h = info_h.get("haidou_fetch_age_days")
+        check("夹具：haidou_fetch_age_days 为 int 且 ≥0（抓取日期相对今天）",
+              isinstance(fetch_h, int) and fetch_h >= 0, str(fetch_h))
+
+        # ---- ④ 双龄口径互斥（T4 CR 第 1 轮）：黄标盯本地抓取日期 ----
+        import datetime as _dt
+        import json as _json
+        idx_path = tmp / "index.json"
+        doc = _json.loads(idx_path.read_text(encoding="utf-8"))
+        doc["_fetched_at"] = (_dt.date.today()
+                              - _dt.timedelta(days=9)).isoformat()
+        idx_path.write_text(_json.dumps(doc, ensure_ascii=False),
+                            encoding="utf-8")
+        kb_old = _KB()
+        info_o = GameSession(kb_old, rules).data_freshness()
+        fa = info_o.get("haidou_fetch_age_days")
+        da = info_o.get("haidou_age_days")
+        check("口径互斥：抓取日期改 9 天前重建 → fetch_age>7 而"
+              "数据日期 age 不变（黄标口径与展示口径互不混用）",
+              isinstance(fa, int) and fa > 7
+              and da == info_h.get("haidou_age_days")
+              and isinstance(da, int) and da >= 0, str(info_o))
+    finally:
+        # 与 [30]/[31] 同口径：切回冒烟海斗基线目录（不 reset 回真实缓存）
+        hd.set_dir(_SMOKE_HAIDOU_DIR)
+
+
+def test_fetch_haidou_script_offline():
+    """海斗抓取脚本离线断言（海斗为主案 20261207，覆盖清单第 28 条）：
+    fetch_haidou.py 的纯逻辑与守卫层全部离线咬住（只加载脚本模块，
+    全程把 requests.Session.get 打桩成一调用即抛——任何真实网络请求
+    都会让断言失败；4xx 重试另把脚本模块 time 换成 sleep 空操作桩）——
+    ①needs_full_refresh 增量判断：版本/数据日期/当日抓取三分量缺一即
+      全量（None/缺 site/缺版本字段/跨天/缺章各路径），齐备才 False；
+    ②is_primary 与加载器同口径：builds 0/1/2/3 × 特玩有无 8 组合两边
+      相等且等于「≥2 或有特玩」，退化输入（None/{}/缺失）都 False；
+    ③validate_snapshot 门槛：合格快照（160/50/200/160 且 slug 一致）
+      空错误、四维度各自跌破门槛各出一条对应文案、hero.slug 与请求
+      不符必报、契约外输入（index/sp_index/augments 为 None）不抛异常；
+    ④网络层守卫：禁访域名 ValueError 且 count==0 / _url 同 host / 302
+      不跟随不重试（allow_redirects=False 直达 session）/ 4xx 退避重试
+      共 4 次尝试 / SLUG_RE 白名单放行与拒绝两侧；
+    ⑤磁盘层（临时目录）：write_stamped_index 盖章不丢键 / swap_in 换入
+      成功（旧目录清场、.bak 与暂存不残留）与缺必要产物回滚；
+    ⑥.gitignore 含一行 data/cache/（海斗缓存不入库）。"""
+    print("\n[33] 海斗抓取脚本离线断言（海斗为主案 20261207）")
+    import importlib.util
+    import json as _json
+    import time as _time_mod
+    import types as _types
+
+    import requests as _requests
+    from hexa.knowledge import haidou as _hd
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "fetch_haidou_script", root / "scripts" / "fetch_haidou.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    today = "2026-12-07"
+
+    # ---- ① needs_full_refresh（纯函数） ----
+    def _idx(ver="16.23", dd="2026-12-02"):
+        return {"site": {"version": ver, "dataDate": dd}}
+
+    local, remote = _idx(), _idx()
+    local["_fetched_at"] = today
+    check("needs_full_refresh：版本/数据日期/当日抓取三分量齐备 → False（增量短路）",
+          mod.needs_full_refresh(local, remote, today) is False)
+    check("needs_full_refresh：local=None / remote=None → True（防 None==None 误判）",
+          mod.needs_full_refresh(None, remote, today) is True
+          and mod.needs_full_refresh(local, None, today) is True)
+    check("needs_full_refresh：local 缺 site → True",
+          mod.needs_full_refresh({"guides": []}, remote, today) is True)
+    check("needs_full_refresh：远端 site 缺 version / 缺 dataDate → True",
+          mod.needs_full_refresh(local, {"site": {"dataDate": "2026-12-02"}}, today) is True
+          and mod.needs_full_refresh(local, {"site": {"version": "16.23"}}, today) is True)
+    check("needs_full_refresh：version 不同 → True",
+          mod.needs_full_refresh(local, _idx(ver="16.24"), today) is True)
+    check("needs_full_refresh：dataDate 不同 → True",
+          mod.needs_full_refresh(local, _idx(dd="2026-12-01"), today) is True)
+    yday = _idx()
+    yday["_fetched_at"] = "2026-12-06"
+    check("needs_full_refresh：分量齐但 _fetched_at 是昨天 → True",
+          mod.needs_full_refresh(yday, remote, today) is True)
+    nostamp = _idx()
+    check("needs_full_refresh：_fetched_at 缺失 → True",
+          mod.needs_full_refresh(nostamp, remote, today) is True)
+
+    # ---- ② is_primary 与加载器同口径（改一处必须同步另一处的咬合） ----
+    bad = []
+    for n in (0, 1, 2, 3):
+        doc = {"builds": [{"key": str(i)} for i in range(n)]}
+        for sp in (False, True):
+            got_s = mod.is_primary(doc, sp)
+            got_l = _hd.is_primary(doc, sp)
+            expect = n >= 2 or sp
+            if not (got_s == got_l == expect):
+                bad.append(f"builds={n},sp={sp}: script={got_s} loader={got_l}")
+    check("is_primary：与加载器 8 组合（builds 0/1/2/3 × 特玩有无）全等"
+          "且等于「builds≥2 或有特玩」", not bad, "; ".join(bad))
+    check("is_primary 退化输入：builds=None/{}/缺失 → 两边都 False",
+          all(not f(d, False) for f in (mod.is_primary, _hd.is_primary)
+              for d in ({"builds": None}, {"builds": {}}, {})))
+
+    # ---- ③ validate_snapshot（门槛与 slug 一致性） ----
+    def _snap(n_guides=160, n_entries=50, n_augs=200, n_heroes=160,
+              wrong_slug=None):
+        index = {"site": {"version": "16.23", "dataDate": "2026-12-02"},
+                 "guides": [{"slug": f"h{i:03d}"} for i in range(n_guides)]}
+        sp = {"entries": [{"slug": f"s{i:03d}"} for i in range(n_entries)]}
+        augs = {f"a{i:03d}": {"id": f"a{i:03d}"} for i in range(n_augs)}
+        docs = []
+        for i in range(n_heroes):
+            slug = f"h{i:03d}"
+            hero = {"slug": wrong_slug if (i == 0 and wrong_slug) else slug}
+            docs.append((slug, {"hero": hero, "builds": [{"key": "0"}]}))
+        return index, sp, docs, augs
+
+    errs = mod.validate_snapshot(*_snap())
+    check("validate_snapshot：合格快照（160/50/200/160 且 slug 全一致）→ 空错误",
+          errs == [], str(errs))
+    errs = mod.validate_snapshot(*_snap(n_guides=159))
+    check("validate_snapshot：guides 159 < 160 → 恰一条含「index.guides」",
+          len(errs) == 1 and "index.guides" in errs[0], str(errs))
+    errs = mod.validate_snapshot(*_snap(n_entries=49))
+    check("validate_snapshot：entries 49 < 50 → 恰一条含「special-plays entries」",
+          len(errs) == 1 and "special-plays entries" in errs[0], str(errs))
+    errs = mod.validate_snapshot(*_snap(n_augs=199))
+    check("validate_snapshot：augments 199 < 200 → 恰一条含「augments」",
+          len(errs) == 1 and "augments" in errs[0], str(errs))
+    errs = mod.validate_snapshot(*_snap(n_heroes=159))
+    check("validate_snapshot：英雄文件 159 < 160 → 恰一条含「英雄文件成功」",
+          len(errs) == 1 and "英雄文件成功" in errs[0], str(errs))
+    errs = mod.validate_snapshot(*_snap(wrong_slug="h999"))
+    check("validate_snapshot：hero.slug 与请求不符 → 恰一条含「hero.slug 不一致」",
+          len(errs) == 1 and "hero.slug 不一致" in errs[0], str(errs))
+    # hero_docs 按 main 的构造恒为本地列表（不在 isinstance 守卫契约内），
+    # 故此处传空列表而非 None（20261207 T5b 上报后协调者裁定）
+    errs = mod.validate_snapshot(None, None, [], None)
+    check("validate_snapshot：index/sp_index/augments 为 None 不抛异常，"
+          "四条门槛错误文案各自到位",
+          len(errs) == 4 and "index.guides" in errs[0]
+          and "special-plays entries" in errs[1] and "augments" in errs[2]
+          and "英雄文件成功" in errs[3], str(errs))
+
+    # ---- ④ 网络层守卫（Session.get 打桩：任何真实网络请求即失败） ----
+    orig_session_get = _requests.Session.get
+
+    def _no_net(self, *a, **k):
+        raise AssertionError("冒烟断言期间发起了真实网络请求")
+
+    class _FakeResp:
+        def __init__(self, status, headers=None):
+            self.status_code = status
+            self.headers = headers or {}
+            self.content = b""
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class _FakeSess:
+        def __init__(self, resp):
+            self.resp = resp
+            self.calls = []
+
+        def get(self, url, timeout=None, allow_redirects=None):
+            self.calls.append({"url": url, "timeout": timeout,
+                               "allow_redirects": allow_redirects})
+            return self.resp
+
+    try:
+        _requests.Session.get = _no_net
+
+        f_bad = mod.Fetcher("https://license.zhishitft.cn")
+        try:
+            f_bad.get("data/index.json")
+            ok = False
+        except ValueError:
+            ok = f_bad.count == 0
+        check("禁访域名：license.zhishitft.cn → ValueError 且 count==0（零请求）", ok)
+
+        f_ok = mod.Fetcher("https://haidou.zhishitft.cn")
+        check("_url：同 host 路径 → 同 host URL（不出白名单）",
+              f_ok._url("data/heroes/aatrox.json")
+              == "https://haidou.zhishitft.cn/data/heroes/aatrox.json")
+
+        f_red = mod.Fetcher("https://haidou.zhishitft.cn")
+        fake_red = _FakeSess(_FakeResp(302, {"Location": "http://localhost/landing"}))
+        f_red.sess = fake_red
+        try:
+            f_red.get("data/index.json")
+            ok = False
+        except RuntimeError as e:
+            ok = "重定向" in str(e) and len(fake_red.calls) == 1
+        check("重定向：302 → RuntimeError 含「重定向」，只调用 1 次（不跟随不重试）",
+              ok, str(fake_red.calls))
+        check("重定向：传给 session 的 allow_redirects=False（防绕过域名白名单）",
+              bool(fake_red.calls)
+              and fake_red.calls[0]["allow_redirects"] is False,
+              str(fake_red.calls))
+
+        f_4xx = mod.Fetcher("https://haidou.zhishitft.cn")
+        fake_4xx = _FakeSess(_FakeResp(404))
+        f_4xx.sess = fake_4xx
+        orig_time = mod.time
+        mod.time = _types.SimpleNamespace(monotonic=_time_mod.monotonic,
+                                          sleep=lambda _s: None)
+        try:
+            try:
+                f_4xx.get("data/index.json")
+                ok = False
+            except RuntimeError as e:
+                ok = len(fake_4xx.calls) == 4 and "已重试" in str(e)
+        finally:
+            mod.time = orig_time
+        check("4xx：恒 404 → RuntimeError（含「已重试」），共 4 次尝试"
+              "（首次 + 3 次重试）", ok, f"calls={len(fake_4xx.calls)}")
+
+        check("SLUG_RE 白名单：aatrox / kai-sa / x_y2 全匹配",
+              all(mod.SLUG_RE.match(s) for s in ("aatrox", "kai-sa", "x_y2")))
+        check("SLUG_RE 白名单：.. / /x / ../etc / a b 全不匹配（防路径穿越）",
+              all(not mod.SLUG_RE.match(s) for s in ("..", "/x", "../etc", "a b")))
+    finally:
+        _requests.Session.get = orig_session_get
+
+    # ---- ⑤ 磁盘层（全部在临时目录） ----
+    tmp = Path(tempfile.mkdtemp(prefix="smoke_fetch_haidou_"))
+    try:
+        idx_path = tmp / "nested" / "index.json"
+        mod.write_stamped_index(
+            {"site": {"version": "1"}, "guides": []}, idx_path, today)
+        doc = _json.loads(idx_path.read_text(encoding="utf-8"))
+        check("write_stamped_index：顶层加盖 _fetched_at=当天",
+              doc.get("_fetched_at") == "2026-12-07", str(doc))
+        check("write_stamped_index：原键保留（site/guides 原样）",
+              doc.get("site") == {"version": "1"} and doc.get("guides") == [])
+
+        def _mk_staging(staging: Path, drop=None):
+            staging.mkdir(parents=True)
+            (staging / "index.json").write_text("{}", encoding="utf-8")
+            (staging / "heroes").mkdir()
+            (staging / "heroes" / "aatrox.json").write_text("{}", encoding="utf-8")
+            (staging / "special_plays").mkdir()
+            (staging / "special_plays" / "index.json").write_text(
+                "{}", encoding="utf-8")
+            if drop != "resources/augments.json":
+                (staging / "resources").mkdir()
+                (staging / "resources" / "augments.json").write_text(
+                    "{}", encoding="utf-8")
+
+        out = tmp / "out"
+        out.mkdir()
+        (out / "old.txt").write_text("old", encoding="utf-8")
+        staging = tmp / "out.staging"
+        _mk_staging(staging)
+        mod.swap_in(out, staging)
+        check("swap_in 成功：out 为暂存内容（4 产物就位）、old.txt 不在",
+              (out / "index.json").exists()
+              and (out / "heroes" / "aatrox.json").exists()
+              and (out / "special_plays" / "index.json").exists()
+              and (out / "resources" / "augments.json").exists()
+              and not (out / "old.txt").exists())
+        check("swap_in 成功：.bak 与暂存目录均已清除",
+              not Path(str(out) + ".bak").exists() and not staging.exists())
+
+        out2 = tmp / "out2"
+        out2.mkdir()
+        (out2 / "old.txt").write_text("old", encoding="utf-8")
+        staging2 = tmp / "out2.staging"
+        _mk_staging(staging2, drop="resources/augments.json")
+        raised = None
+        try:
+            mod.swap_in(out2, staging2)
+        except Exception as e:  # noqa: BLE001 —— 断言「确实抛了」
+            raised = e
+        check("swap_in 回滚：缺 resources/augments.json → 抛错且旧目录原样复位",
+              raised is not None and (out2 / "old.txt").exists(), repr(raised))
+        check("swap_in 回滚：.bak 不残留",
+              not Path(str(out2) + ".bak").exists())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # ---- ⑥ 缓存不入库守卫 ----
+    gi_lines = [ln.strip() for ln in
+                (root / ".gitignore").read_text(encoding="utf-8").splitlines()]
+    check(".gitignore 含一行 data/cache/（海斗缓存不入库）",
+          "data/cache/" in gi_lines)
+
+
 if __name__ == "__main__":
     # 套路隔离基线（套路接入案 20261130）：先于一切 test_ 调用把套路数据
     # 目录切到空临时目录——冒烟结果与开发机是否带真实套路缓存无关（原因
     # 见 _SMOKE_STRAT_DIR 处注释）。
     from hexa.knowledge import strategies as _strat_base
     _strat_base.set_dir(_SMOKE_STRAT_DIR)
+    # 海斗隔离基线（海斗为主案 20261207）：知识库构造时一次性读入海斗，
+    # 再切一次防前一个测试泄漏（模块级已在 kb = KnowledgeBase() 前设过）
+    _haidou_base.set_dir(_SMOKE_HAIDOU_DIR)
     test_kb()
     test_rules()
     test_session()
@@ -8186,6 +9404,10 @@ if __name__ == "__main__":
     test_strategies_system2_context()
     test_strategies_system1_fit_and_overlay()
     test_strategies_refresh_chain_and_desc_fallback()
+    test_haidou_build_source()
+    test_haidou_system2_facts()
+    test_refresh_haidou_and_freshness()
+    test_fetch_haidou_script_offline()
     print(f"\n{'='*40}\n通过 {len(PASS)} / 失败 {len(FAIL)}")
     if FAIL:
         print("失败项:", FAIL)

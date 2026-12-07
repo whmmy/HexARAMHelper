@@ -10,6 +10,9 @@
   （OCR 校验集 / 幻觉检测，装载端并集见 _load_augment_tags）
 - champ_damage_profile.json→ 英雄伤害类型粗分类（敌方威胁画像）
 - items_raw.json           → DD 装备元数据（幻觉校验 + current_path 标签）
+- data/cache/haidou/       → 海斗出装事实主源（海斗为主案 20261207：海斗
+  为主英雄叠加覆盖 self.builds，单流派且无特玩回退 OP.GG；只读本地缓存
+  不入库，装载口径见 knowledge/haidou.py 与 _load_haidou）
 """
 import csv
 import json
@@ -19,6 +22,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from hexa.config import DATA_DIR, KNOW_DIR
+from hexa.knowledge import haidou       # 海斗出装事实只读加载器（haidou 不依赖 kb，不成环）
 from hexa.knowledge import strategies   # 官方描述回退用（strategies 不反向依赖 kb，不成环）
 
 # 描述覆盖共识门槛：同一挑战文本累计见到 N 次才允许覆盖库内
@@ -63,6 +67,16 @@ class KnowledgeBase:
         self.builds = {}
         self.builds_patch = ""
         self.builds_fetched = ""
+        # 海斗出装事实（海斗为主案 20261207）：_build_source: 中文名 →
+        # "haidou" 来源标注（公开读数走 build_source() 方法——属性与方法
+        # 不能同名，字典存私有名）；haidou: 中文名 → 归一化事实（与
+        # builds 内主源英雄条目同引用）；版本三元组 + 主源/回退计数
+        self._build_source = {}
+        self.haidou = {}
+        self.haidou_version = ""
+        self.haidou_data_date = ""
+        self.haidou_fetched_at = ""
+        self.haidou_counts = {"primary": 0, "fallback": 0}
         # 海克斯语义标签: 名 -> {path_bias, tags, is_upgrade}
         self.augment_tags = {}
         self.augment_tags_version = ""
@@ -90,10 +104,12 @@ class KnowledgeBase:
         self._load_items()
         self._load_builds()
         self._load_augment_tags()
+        self._load_haidou()     # 海克斯白名单到上一步才并集完整，海斗校验回调依赖它
         self._load_augment_descs()
         print(f"[OK] 知识库加载: {len(self.hero_augments)} 英雄先验 / "
               f"{len(self.augment_names)} 海克斯 / {len(self.items)} 装备 / "
-              f"{len(self.champ_profile)} 英雄画像 / {len(self.builds)} 英雄 builds")
+              f"{len(self.champ_profile)} 英雄画像 / {len(self.builds)} 英雄 builds / "
+              f"海斗主源 {self.haidou_counts['primary']} 英雄")
 
     def _load_builds(self):
         """A 层统计层：data/builds/{slug}.json × 173（OP.GG 出装/出门/鞋子/加点）"""
@@ -153,6 +169,57 @@ class KnowledgeBase:
                     .get("names", []))
             except Exception as e:
                 print(f"[WARN] augment_names.json 读取失败: {e}")
+
+    def _load_haidou(self):
+        """海斗出装事实叠加（海斗为主案 20261207）：遍历海斗 index guides，
+        slug→hero_cn 经 cn_to_en 归一化匹配（小写、去空格、去直/弯单引号，
+        "Kai'Sa" → kaisa）；「海斗为主」（≥2 流派或有特玩页，口径见
+        haidou.is_primary——单流派且无特玩=默认数据回退 OP.GG，用户拍板）
+        且归一化成功的英雄用海斗事实覆盖 self.builds，其余一切保持 OP.GG。
+        无缓存时只提示一行、不改任何状态——所有行为与没有本数据源一致。
+        builds_patch / builds_fetched 刻意维持只反映 OP.GG（黄标口径不变）；
+        出装取数方法不用改：读 self.builds 即读到海斗归一化事实（形状
+        超集）。"""
+        if not haidou.available():
+            print("[INFO] 海斗出装缓存未就绪（运行「刷新数据」后重启生效），出装事实使用 OP.GG")
+            return
+        ver = haidou.version()
+        self.haidou_version = str(ver.get("version") or "")
+        self.haidou_data_date = str(ver.get("data_date") or "")
+        self.haidou_fetched_at = str(ver.get("fetched_at") or "")
+
+        def norm_en(s):
+            return (str(s or "").lower().replace(" ", "")
+                    .replace("'", "").replace("\u2019", ""))
+
+        en_index = {}   # 归一化英文（champions.json 值）→ 中文名
+        for cn, en in self.cn_to_en.items():
+            key = norm_en(en)
+            if key and key not in en_index:
+                en_index[key] = cn
+
+        haidou.reset_stats()
+        for g in haidou.guides():
+            slug = str(g.get("slug") or "")
+            hero_cn = en_index.get(norm_en(g.get("riotId")))
+            if not slug or not hero_cn:
+                self.haidou_counts["fallback"] += 1
+                continue
+            facts = haidou.build_facts(slug, self.valid_item, self.valid_augment)
+            if facts is None:
+                self.haidou_counts["fallback"] += 1
+                continue
+            facts["hero_cn"] = hero_cn   # 与 kb 键对齐（haidou 侧取 title）
+            self.builds[hero_cn] = facts
+            self._build_source[hero_cn] = "haidou"
+            self.haidou[hero_cn] = facts
+            self.haidou_counts["primary"] += 1
+        stats = haidou.validation_stats()
+        print(f"[INFO] 海斗出装: 版本 {self.haidou_version}（数据日期 "
+              f"{self.haidou_data_date}）主源 {self.haidou_counts['primary']} "
+              f"英雄 / 回退 OP.GG {self.haidou_counts['fallback']} 英雄"
+              f"（名字校验丢弃 装备 {stats.get('items', 0)} / "
+              f"海克斯 {stats.get('augments', 0)}）")
 
     def _load_augment_descs(self):
         """卡面原文描述库（20261013 描述自举；对局 OCR 写回，随版本自更新）"""
@@ -612,6 +679,23 @@ class KnowledgeBase:
             "order": orders[0] if orders else [],
             "names": build.get("skill_names") or {},
         }
+
+    # ── 海斗出装来源查询（海斗为主案 20261207） ─────────────────────
+
+    def build_source(self, hero_cn: str) -> str:
+        """英雄当前出装事实来源："haidou"（海斗为主，builds 内是海斗归一化
+        事实）/ "opgg" / ""（无出装数据）。"""
+        if hero_cn in self._build_source:
+            return self._build_source[hero_cn]
+        return "opgg" if hero_cn in self.builds else ""
+
+    def build_source_label(self, hero_cn: str) -> str:
+        """来源展示名："海斗" / "OP.GG" / ""（无出装数据，界面直用）"""
+        return {"haidou": "海斗", "opgg": "OP.GG"}.get(self.build_source(hero_cn), "")
+
+    def haidou_facts(self, hero_cn: str):
+        """英雄的海斗归一化事实（仅海斗为主英雄非 None；含 flows/特玩清单）"""
+        return self.haidou.get(hero_cn)
 
     # ── 海克斯语义标签（B 层，System2 离线打标产物） ────────────────
 

@@ -229,7 +229,7 @@ class MainWindow:
             tiles.grid_columnconfigure(col, weight=1, uniform="data")
         self.data_tiles = {}
         for col, (key, label) in enumerate((
-                ("dd", "DD 装备库"), ("builds", "OP.GG builds"),
+                ("dd", "DD 装备库"), ("builds", "出装数据"),
                 ("prior", "英雄先验"))):
             inner, value = stat_tile(tiles, label)
             inner.grid(row=0, column=col, sticky="ew",
@@ -775,9 +775,19 @@ class MainWindow:
         prior_txt = ("未知" if info.get("date") in (None, "-")
                      else f"{info['date']}（{age} 天前）")
         self.data_tiles["dd"].config(text=info.get("dd_version") or "-")
-        self.data_tiles["builds"].config(
-            text=info.get("builds_patch") or "-",
-            fg=P["warning"] if not info.get("builds_patch") else P["text"])
+        # 出装磁贴双源（海斗为主案 20261207）：海斗可用显海斗版本，否则
+        # 退 OP.GG patch；两者都没有才黄标
+        hd_available = bool(info.get("haidou_available"))
+        hd_age = info.get("haidou_age_days")   # 站点数据日期，仅展示
+        hd_fetch_age = info.get("haidou_fetch_age_days")   # 黄标口径
+        if hd_available:
+            tile_txt = f"海斗 {info.get('haidou_version') or '-'}"
+            tile_fg = P["text"]
+        else:
+            patch = info.get("builds_patch")
+            tile_txt = f"OP.GG {patch or '-'}"
+            tile_fg = P["warning"] if not patch else P["text"]
+        self.data_tiles["builds"].config(text=tile_txt, fg=tile_fg)
         self.data_tiles["prior"].config(
             text=prior_txt, fg=P["warning"] if prior_stale else P["text"])
         strat_age = info.get("strategies_age")
@@ -791,10 +801,37 @@ class MainWindow:
             strat_txt = "未配置或尚未抓取（不影响规则推荐与 AI 主链）"
             strat_color = P["text_mute"]
         self.lbl_data_strategy.config(text=strat_txt, fg=strat_color)
-        self.lbl_data_detail.config(text=(
-            f"OP.GG 抓取日期：{info.get('builds_date') or '未知'}　"
-            f"英雄先验：{len(self.session.kb.hero_augments)} 名　"
-            f"海克斯白名单：{len(self.session.kb.augment_names)} 名"))
+        # 双源明细（数字全部取 info 直出，不写死）：海斗可用＝主源段 +
+        # OP.GG 兜底段；不可用＝现状文案 + 未缓存指引。黄标盯本地缓存
+        # （T4 CR 第 1 轮）：超 7 天没抓到＝刷新一直失败/没网，提示刷新
+        # 才可行动；站点数据日期是站方更新节奏，只展示不报警
+        hd_stale = hd_available and (hd_fetch_age is None or hd_fetch_age > 7)
+        prior_names = len(self.session.kb.hero_augments)
+        whitelist = len(self.session.kb.augment_names)
+        if hd_available:
+            hd_age_txt = (f"{hd_age} 天前" if hd_age is not None
+                          else "日期未知")
+            hd_mark = "，缓存超 7 天未更新，建议刷新数据" if hd_stale else ""
+            detail_txt = (
+                f"出装主源：海斗 {info.get('haidou_version') or '-'}"
+                f"（数据日期 {info.get('haidou_data_date') or '未知'}，"
+                f"{hd_age_txt}；主源 {info.get('haidou_primary', 0)} "
+                f"英雄{hd_mark}）｜OP.GG 兜底："
+                f"{info.get('builds_patch') or '-'}"
+                f"（抓取 {info.get('builds_date') or '未知'}；"
+                f"回退 {info.get('opgg_fallback', 0)} 英雄）　"
+                f"英雄先验：{prior_names} 名　"
+                f"海克斯白名单：{whitelist} 名")
+        else:
+            detail_txt = (
+                f"出装数据：OP.GG {info.get('builds_patch') or '-'}"
+                f"（抓取 {info.get('builds_date') or '未知'}）　"
+                f"海斗出装：未缓存（点「刷新数据」并重启后启用；"
+                f"未缓存时全部英雄走 OP.GG）　"
+                f"英雄先验：{prior_names} 名　"
+                f"海克斯白名单：{whitelist} 名")
+        self.lbl_data_detail.config(
+            text=detail_txt, fg=P["warning"] if hd_stale else P["text_mute"])
         compact = (f"数据版本: {info.get('dd_version') or '-'} | "
                    f"英雄先验抓取: {prior_txt}")
         self.lbl_fresh.config(

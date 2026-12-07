@@ -1,12 +1,13 @@
 """System 2：加载期 ChampionContext 生成（计划 §2，每局 1 次）
 
 输入：英雄 + 双方阵容（含敌方伤害构成）+ 敌方实战事实（有快照回流时：
-    等级/KDA/实际装备原样直出）+ OP.GG builds + 海克斯先验 top20
+    等级/KDA/实际装备原样直出）+ 出装事实（《海斗出装事实》为主源 /
+    《OP.GG 数据》兜底，海斗为主案 20261207）+ 海克斯先验 top20
   （逐条带 KB 语义标签：path_bias/tags/升级型——新模式海克斯基座模型多无
   先验，喂事实把"评亲和"从考幻觉变成按事实+阵容做语境排序）
   + 第三方人工套路《套路参考》（套路接入案 20261130，纯可选上下文：
-  只作海克斯亲和排序/note 与流派命名参考，出装仍锚 OP.GG；无缓存不进
-  prompt）
+  只作海克斯亲和排序/note 与流派命名参考，出装仍锚出装事实（《海斗出装
+  事实》/《OP.GG 数据》）；无缓存不进 prompt）
 输出：ChampionContext（海克斯亲和/出门装方案/多流派出装方案/海克斯→出装联动）
 质量链：JSON 解析 → schema 校验 → 装备/海克斯名过 B 层校验（防幻觉）
       → 失败重试 1 次（附上次失败原因）→ 再失败降级规则版 Context（离线兜底）。
@@ -24,12 +25,12 @@ SYSTEM_PROMPT = """你是英雄联盟「海克斯大乱斗（ARAM Mayhem）」�
 你的任务：为指定英雄预生成一局的知识上下文（ChampionContext），供局内快速裁决使用。
 
 铁律：
-1. 海克斯名必须严格使用《海克斯候选名单》中的原名；装备名必须是《OP.GG 数据》中的原名或英雄联盟国服真实装备名（输出会逐名校验，无效名直接丢弃），禁止编造、改写、缩写。
-2. 出装方案以《OP.GG 数据》为核心锚点：每个方案的核心三件取自 OP.GG 高频组合；在此基础上结合双方阵容构成做适配性权衡并写进 note——例如敌方坦克多/堆护甲时考虑破甲或百分比伤害件、敌方堆魔抗时考虑法穿件、敌方治疗体系强时考虑重伤件、敌方爆发/刺客威胁高时考虑保命件。针对方向由你自行判断，方案里不需要的就不加。
+1. 海克斯名必须严格使用《海克斯候选名单》中的原名；装备名必须是《出装事实》（《海斗出装事实》或《OP.GG 数据》）中的原名或英雄联盟国服真实装备名（输出会逐名校验，无效名直接丢弃），禁止编造、改写、缩写。
+2. 出装方案以《出装事实》为核心锚点：每个方案的核心三件取自其中的高频组合（《海斗出装事实》下即流派的核心三件，或某一特殊玩法的推荐出装）；在此基础上结合双方阵容构成做适配性权衡并写进 note——例如敌方坦克多/堆护甲时考虑破甲或百分比伤害件、敌方堆魔抗时考虑法穿件、敌方治疗体系强时考虑重伤件、敌方爆发/刺客威胁高时考虑保命件。针对方向由你自行判断，方案里不需要的就不加。
 3. 方案是"流派"而非伤害类型：同一伤害类型可以有多个流派方案（如 AP 的灼烧消耗流/金身容错流/爆发流），也要覆盖其他伤害类型的方案；每个方案是一套完整出装序列，供局内按战局切换。
 4. "升级型"海克斯的决策语义是"升级哪件已购装备"，写亲和 note 时据此与普通海克斯区分。
 5. 只输出 JSON，不输出任何其他文字。
-6. 若提供了《套路参考》：它是第三方人工撰写的攻略，仅作海克斯亲和的排序与 note、流派命名与适配理由的参考；其中的海克斯名已过白名单，可以用于 augment_affinity（包括不在《海克斯候选名单》top20 里的）；套路里的出装不作为依据，不得因此改变方案核心三件的 OP.GG 锚点。
+6. 若提供了《套路参考》：它是第三方人工撰写的攻略，仅作海克斯亲和的排序与 note、流派命名与适配理由的参考；其中的海克斯名已过白名单，可以用于 augment_affinity（包括不在《海克斯候选名单》top20 里的）；套路里的出装不作为依据，不得因此改变方案核心三件的锚点（《出装事实》）。
 
 输出 JSON schema（字段缺一不可）：
 {
@@ -43,7 +44,119 @@ SYSTEM_PROMPT = """你是英雄联盟「海克斯大乱斗（ARAM Mayhem）」�
 }"""
 
 
+# 海斗联动铁律 7（海斗为主案 20261207）：仅海斗为主英雄拼在 SYSTEM_PROMPT
+# 末尾；OP.GG 英雄的 system prompt 不含铁律 7（其与接入前的差异仅铁律
+# 1/2/6 措辞按出装事实改写）。内容按任务书原文，出处数据（流派常配海克斯/
+# 特玩必备、优先海克斯）装载端已过白名单，故允许模型用于 augment_affinity
+# 并点名构建。
+HAIDOU_LINK_RULE = (
+    "7. 出装与海克斯是联动的：《海斗出装事实》里每个流派列了常配海克斯，"
+    "特殊玩法以「必备海克斯」为核心并给出整套出装。围绕某个海克斯构建的"
+    "方案，要在 name 或 note 里点明核心海克斯；流派常配海克斯与特殊玩法的"
+    "必备、优先海克斯已过白名单，可以用于 augment_affinity（包括不在"
+    "《海克斯候选名单》top20 里的），但仍须逐字使用原名。")
+
+
+def _haidou_facts_of(kb, hero: str):
+    """海斗为主英雄的归一化事实（防御式读取，海斗为主案 20261207）。
+
+    代理/替身 kb（冒烟测试里的 _NoAnchorKB 等）未必有 build_source/
+    haidou_facts 方法，查询中途形状异常也要兜——一律按非海斗处理：
+    prompt/锚门/rule_context 全部保持 OP.GG 现状逐字节不变。
+    """
+    src = getattr(kb, "build_source", None)
+    facts = getattr(kb, "haidou_facts", None)
+    if src is None or facts is None:
+        return None
+    try:
+        if src(hero) != "haidou":
+            return None
+        data = facts(hero)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _fmt_qty(names: list) -> str:
+    """出门件渲染（海斗为主案 20261207）：重复件合并写「名×n」，其余原名。"""
+    counts, order = {}, []
+    for n in names:
+        if n not in counts:
+            order.append(n)
+        counts[n] = counts.get(n, 0) + 1
+    return "+".join(f"{n}×{counts[n]}" if counts[n] > 1 else n for n in order)
+
+
+def _fmt_haidou(kb, hero: str) -> str:
+    """《海斗出装事实》块（海斗为主案 20261207，站点归一化事实数据直出）。
+
+    仅海斗为主英雄渲染（_fmt_builds 路由）：流派（样本量降序，前 5）+
+    特殊玩法（前 4）；常配/必备海克斯名装载端已过白名单，原样直出让
+    模型自己下判断（数据出事实、模型出判断，不做代码侧预消化）。
+    空段省略；重复出门件写「名×n」；summary 截 80 字；胜率/选取率装载
+    即剥离，此处天然无数字（合规红线，冒烟咬住）。facts 缺席 → 空串。
+    """
+    facts = _haidou_facts_of(kb, hero)
+    if not facts:
+        return ""
+    lines = [f"来源：海斗数据站 版本 {facts.get('patch') or ''}"
+             f"（数据日期 {facts.get('fetched_at') or ''}）"]
+    flows = [f for f in facts.get("flows") or [] if isinstance(f, dict)]
+    if flows:
+        lines.append("流派（按样本量降序；「常配海克斯」= 该流派里最常选的"
+                     "海克斯，各稀有度列前 4）：")
+        for i, f in enumerate(flows[:5], 1):
+            head = (f"{i}. {f.get('name') or ''}"
+                    f"（{f.get('sample_count') or 0} 局"
+                    + ("，站方标注估算" if f.get("estimated") else "") + "）")
+            bits = []
+            core = [n for n in f.get("core") or [] if n]
+            if core:
+                bits.append("核心 " + "+".join(core))
+            items = [n for n in f.get("items") or [] if n]
+            if items:
+                bits.append("出装 " + "、".join(items))
+            starter = _fmt_qty([n for n in f.get("starter") or [] if n])
+            if starter:
+                bits.append("出门 " + starter)
+            if f.get("skill_order"):
+                bits.append("加点 " + str(f["skill_order"]))
+            aug = f.get("augments") or {}
+            aug_bits = []
+            for label, key in (("棱彩", "prismatic"), ("金色", "gold"),
+                               ("白银", "silver")):
+                names = [n for n in aug.get(key) or []][:4]
+                if names:
+                    aug_bits.append(f"{label}:" + "、".join(names))
+            if aug_bits:
+                bits.append("常配海克斯 " + "/".join(aug_bits))
+            lines.append(head + "：" + "；".join(bits))
+    plays = [p for p in facts.get("special_plays") or [] if isinstance(p, dict)]
+    if plays:
+        lines.append("特殊玩法（站方人工维护，以必备海克斯为核心）：")
+        for p in plays[:4]:
+            bits = []
+            req = [n for n in p.get("required_augments") or [] if n]
+            if req:
+                bits.append("必备 " + "、".join(req))
+            prio = [n for n in p.get("priority_augments") or [] if n]
+            if prio:
+                bits.append("优先 " + "、".join(prio))
+            rec = [n for n in p.get("recommended_items") or [] if n]
+            if rec:
+                bits.append("出装 " + "、".join(rec))
+            summary = str(p.get("summary") or "").strip()
+            if summary:
+                bits.append("要点 " + summary[:80])
+            lines.append(f"- {p.get('name') or ''}：" + "；".join(bits))
+    return "\n".join(lines)
+
+
 def _fmt_builds(kb, hero: str) -> str:
+    # 海斗为主英雄（海斗为主案 20261207）渲染《海斗出装事实》块；其余
+    # 英雄保持 OP.GG 渲染逐字节不变（含无数据兜底句）。
+    if _haidou_facts_of(kb, hero):
+        return _fmt_haidou(kb, hero)
     b = kb.build_for(hero)
     if not b:
         return "（该英雄暂无 OP.GG builds 数据，请基于你的知识谨慎给出）"
@@ -186,7 +299,7 @@ def _fmt_strategies(sts: list, notes: list) -> str:
       （组名/海克斯说明/提示/玩法说明/联动点评）——套路数据本就不存
       装备名，也不得在此补任何装备；不引入胜率/排名数字（数据层没存，
       保持没有）；summoner_spells/skill_order 不渲染（出装与加点仍锚
-      《OP.GG 数据》，铁律 6）。
+      《出装事实》，铁律 6）。
     - 上限：套路 8 套、点评 12 条；组名「必选」全列，其余组最多 8 名；
       自由文本分段截断，防 prompt 膨胀。
     - 两者皆空返回空串：无缓存用户的 prompt 不追加任何字节（与接入前
@@ -196,7 +309,7 @@ def _fmt_strategies(sts: list, notes: list) -> str:
         return ""
     lines = ["《套路参考》（第三方攻略的人工撰写套路，仅供参考：只用于"
              "海克斯亲和的排序与 note、流派命名与适配理由；出装核心三件"
-             "仍以《OP.GG 数据》为准）"]
+             "仍以《出装事实》为准）"]
     for st in (sts or [])[:8]:
         rating = str(st.get("rating") or "").strip()
         head = (f"- {st.get('name') or ''}"
@@ -333,6 +446,22 @@ class ChampionContext:
 
 # ── 校验（防幻觉：名字必须过 B 层） ──────────────────────────────────
 
+def _vote_path(names, kb):
+    """装备序列按 item_path_bias 计票定路线，取首个最大值；无 bias → None。
+
+    插入序 dict 计票：平票取 names 里先出现的那种 bias（海斗为主案
+    20261207 抽取——原 validate_and_clean 锚池与 rule_context 海斗分支
+    各写一份且口径相左：预置 {"ap","ad","tank"} dict 平票恒取 ap，海斗
+    369 组核心里 6 组两边结论不同（规则版方案挂错 path、回灌时被锚门
+    丢弃），同源同参破口；统一共用本函数，两处同一份事实同一套判定。"""
+    votes = {}
+    for n in names:
+        bias = kb.item_path_bias(n)
+        if bias:
+            votes[bias] = votes.get(bias, 0) + 1
+    return max(votes, key=votes.get) if votes else None
+
+
 def validate_and_clean(data: dict, kb, hero: str) -> dict:
     """schema 校验 + 名字过滤。关键结构不完整 → raise LLMError（上层重试/降级）"""
     if not isinstance(data, dict):
@@ -360,27 +489,35 @@ def validate_and_clean(data: dict, kb, hero: str) -> dict:
 
     builds = []
     seen_keys = set()
-    # 前三件锚 OP.GG 门（狂厄蔷薇案 2026-10-23）：原则4"方案核心三件
-    # 以 OP.GG 为准"是事实边界，不是判断——本局模型给 Briar 把 兰顿之兆
+    # 前三件锚出装事实门（狂厄蔷薇案 2026-10-23）：原则4"方案核心三件
+    # 以版本统计为准"是事实边界，不是判断——本局模型给 Briar 把 兰顿之兆
     # 塞进 AD 方案第 2 件（OP.GG 五套组合零兰顿），防幻觉校验只查名字
-    # 真伪拦不住（全是真名）。门只对"锚定路径"生效：该英雄 OP.GG 组合
+    # 真伪拦不住（全是真名）。门只对"锚定路径"生效：该英雄版本组合
     # 按 bias 投票出的路径（与 rule_context 同法），其上方案前三件必须
     # 全在对应组合并集，越界整条丢弃，全弃 → LLMError → rule_context
-    # 兜底。模型自创的备选流派线（AD 英雄的 AP 线等，OP.GG 本就没有）
+    # 兜底。模型自创的备选流派线（AD 英雄的 AP 线等，版本数据本就没有）
     # 不设门——那是原则2"局内留切换空间"的判断空间，杀了它 AD 英雄
     # 海克斯偏 AP 时就无池可切（测试两方案切池回归实锤过）。库无
-    # OP.GG 数据的英雄同样不设门。
+    # 出装数据的英雄同样不设门。
+    # 20261207 海斗为主案：锚池数据源随 build_for 切换——海斗为主英雄
+    # 的锚池即海斗流派核心三件（build_for 已被海斗事实覆盖，同源同参）；
+    # 并额外放行"前三件取自同一套特殊玩法推荐出装"的方案——特玩是站方
+    # 人工维护的整套出装，与流派核心同属出装事实，故判定改为「不在路线
+    # 锚池 且 也不属于任何一套特殊玩法」才丢弃。
     anchor_paths = {}
     for combo in (kb.build_for(hero) or {}).get("core_builds") or []:
-        votes = {}
-        for n in combo:
-            bias = kb.item_path_bias(n)
-            if bias:
-                votes[bias] = votes.get(bias, 0) + 1
-        if votes:
-            anchor_paths.setdefault(max(votes, key=votes.get),
-                                    set()).update(
-                                        n for n in combo if kb.valid_item(n))
+        path = _vote_path(combo, kb)
+        if path:
+            anchor_paths.setdefault(path, set()).update(
+                n for n in combo if kb.valid_item(n))
+    sp_recs = []
+    hd_facts = _haidou_facts_of(kb, hero)
+    if hd_facts:
+        for p in hd_facts.get("special_plays") or []:
+            rec = [n for n in (p.get("recommended_items") or [])
+                   if isinstance(n, str) and kb.valid_item(n)]
+            if len(rec) >= 3:
+                sp_recs.append(rec)
     for b in (data.get("builds") or [])[:4]:
         if not isinstance(b, dict):
             continue
@@ -396,7 +533,10 @@ def validate_and_clean(data: dict, kb, hero: str) -> dict:
             continue  # 流派方案至少要成线（核心+后续），碎件组不收
         anchor_pool = anchor_paths.get(path)
         if anchor_pool and not all(n in anchor_pool for n in items[:3]):
-            continue  # 锚定路径的核心三件必须锚 OP.GG：越界方案整条丢弃
+            # 海斗为主案 20261207：路线锚池越界，但前三件取自同一套特殊
+            # 玩法的推荐出装 → 仍是锚定出装事实，放行
+            if not any(all(n in rec for n in items[:3]) for rec in sp_recs):
+                continue  # 锚定路径的核心三件必须锚出装事实：越界方案整条丢弃
         key = (path, tuple(items))
         if key in seen_keys:
             continue
@@ -405,7 +545,7 @@ def validate_and_clean(data: dict, kb, hero: str) -> dict:
                        "path": path, "items": items[:8],
                        "note": str(b.get("note") or "")[:24]})
     if not builds:
-        raise LLMError("builds 无有效方案（真名/成线/前三件锚 OP.GG 均未过）")
+        raise LLMError("builds 无有效方案（真名/成线/前三件未锚出装事实）")
     skill_order = str(data.get("skill_order") or "")[:16]
 
     links = []
@@ -435,36 +575,88 @@ def rule_context(kb, hero: str, rules=None, ally: list = None,
     affinity = [{"name": n, "bias": (kb.augment_tag_info(n).get("path_bias") or "none"),
                  "note": "先验榜第" + str(i + 1)}
                 for i, n in enumerate(top)]
-    openings = [{"combo": list(c), "when": f"OP.GG 高频{i + 1}"}
-                for i, c in enumerate(kb.starter_combos(hero)[:3])]
+    # 海斗为主分支（海斗为主案 20261207）：出门装 when 标流派名、方案按
+    # 样本量取前 4 套流派、联动先放特玩必备海克斯——与 prompt 的《海斗
+    # 出装事实》同一份 facts（同源同参）；非海斗英雄走 OP.GG 原分支，
+    # 输出逐字节不变。
+    hd_facts = _haidou_facts_of(kb, hero)
+    if hd_facts:
+        sources = hd_facts.get("starter_sources") or []
+        openings = []
+        seen_combos = set()
+        for i, c in enumerate(kb.starter_combos(hero)[:3]):
+            key = tuple(c)
+            if key in seen_combos:
+                continue
+            seen_combos.add(key)
+            src = str(sources[i]) if i < len(sources) else ""
+            openings.append({"combo": list(c),
+                             "when": src[:12] or f"海斗主流{i + 1}"})
+        # 多流派同一套出门在海斗数据里很常见（真实缓存 34/139 英雄去重后
+        # 仅 1 组）——出门装有效组校验要求 ≥2 组（schema 恰好 3 组），
+        # 这里按序用通用兜底补足到 2 组（combo 已出现过的跳过，when 沿用
+        # 通用标签）；零组走下方既有 3 组兜底不变。T3 CR 修复案 20261207。
+        if openings and len(openings) < 2:
+            for c, w in ((["多兰之刃"], "标准"), (["多兰之戒"], "AP"),
+                         (["红水晶"], "防守")):
+                if len(openings) >= 2:
+                    break
+                if tuple(c) not in seen_combos:
+                    seen_combos.add(tuple(c))
+                    openings.append({"combo": list(c), "when": w})
+    else:
+        openings = [{"combo": list(c), "when": f"OP.GG 高频{i + 1}"}
+                    for i, c in enumerate(kb.starter_combos(hero)[:3])]
     if not openings:
         openings = [{"combo": ["多兰之刃"], "when": "标准"},
                     {"combo": ["多兰之戒"], "when": "AP"},
                     {"combo": ["红水晶"], "when": "防守"}]
     profile = kb.champ_profile.get(hero, {})
     # 方案 path 须与 infer_current_path 的取值域（ap/ad/tank）对齐：
-    # OP.GG core_builds 每组组合按组内件 bias 投票定 path（坦克英雄
-    # damage=ap 的组合组内坦件占多 → 投 tank，降级局 current_path=tank
-    # 时 pool_for(tank) 仍能查到）；同票/零票回落英雄画像。
+    # 版本组合（海斗流派核心 / OP.GG core_builds）每组按组内件 bias
+    # 投票定 path（坦克英雄 damage=ap 的组合组内坦件占多 → 投 tank，
+    # 降级局 current_path=tank 时 pool_for(tank) 仍能查到）；同票/零票
+    # 回落英雄画像。
     fallback = ("tank" if profile.get("is_tank")
                 else (profile.get("damage") or "ad"))
     builds = []
-    b = kb.build_for(hero)
-    for i, combo in enumerate((b.get("core_builds") if b else []) or []):
-        items = [n for n in combo if kb.valid_item(n)]
-        if len(items) < 3:
-            continue
-        votes = {"ap": 0, "ad": 0, "tank": 0}
-        for n in items:
-            bias = kb.item_path_bias(n)
-            if bias:
-                votes[bias] += 1
-        path = (max(votes, key=votes.get)
-                if any(votes.values()) else fallback)
-        builds.append({"name": f"OP.GG高频{i + 1}", "path": path,
-                       "items": items[:8], "note": "OP.GG 高频组合"})
-        if len(builds) >= 3:
-            break
+    if hd_facts:
+        for f in hd_facts.get("flows") or []:
+            if not isinstance(f, dict):
+                continue
+            items = [n for n in (f.get("items") or []) if kb.valid_item(n)]
+            core = [n for n in (f.get("core") or []) if kb.valid_item(n)]
+            for n in core:          # 完整出装不足 3 件时用流派核心补齐
+                if len(items) >= 3:
+                    break
+                if n not in items:
+                    items.append(n)
+            if len(items) < 3:
+                continue
+            path = _vote_path(core[:3], kb) or fallback  # 与锚门同口径
+            builds.append({"name": str(f.get("name") or "")[:8] or "流派",
+                           "path": path, "items": items[:8],
+                           "note": ("海斗流派·站方估算" if f.get("estimated")
+                                    else "海斗流派")})
+            if len(builds) >= 4:    # 按样本量降序取前 4 套流派
+                break
+    else:
+        b = kb.build_for(hero)
+        for i, combo in enumerate((b.get("core_builds") if b else []) or []):
+            items = [n for n in combo if kb.valid_item(n)]
+            if len(items) < 3:
+                continue
+            votes = {"ap": 0, "ad": 0, "tank": 0}
+            for n in items:
+                bias = kb.item_path_bias(n)
+                if bias:
+                    votes[bias] += 1
+            path = (max(votes, key=votes.get)
+                    if any(votes.values()) else fallback)
+            builds.append({"name": f"OP.GG高频{i + 1}", "path": path,
+                           "items": items[:8], "note": "OP.GG 高频组合"})
+            if len(builds) >= 3:
+                break
     if not builds:
         main_items = kb.core_item_pool(hero)[:8]
         if main_items:
@@ -475,13 +667,34 @@ def rule_context(kb, hero: str, rules=None, ally: list = None,
     # 兜底时产出无效名）。改取知识层 augments.json 的 opening_shift 事实，
     # 名字过 kb.valid_augment、装备过 kb.valid_item（与 AI 路径同口径），
     # 英雄先验榜内的排前面提相关性，至多 5 条（与 schema 0~5 一致）。
-    ranked = list(top) + [n for n in kb.augment_tags if n not in top]
+    # 海斗为主案 20261207：特殊玩法的第一个必备海克斯置顶（shift 直接给
+    # 推荐出装前 3 件，数据直出），同一海克斯不重复，其余沿用 opening_shift
+    # 补足到 5 条。
     links = []
+    seen_aug = set()
+    if hd_facts:
+        for p in hd_facts.get("special_plays") or []:
+            req = [n for n in (p.get("required_augments") or [])
+                   if isinstance(n, str) and kb.valid_augment(n)]
+            rec = [n for n in (p.get("recommended_items") or [])
+                   if isinstance(n, str) and kb.valid_item(n)]
+            if not req or not rec or req[0] in seen_aug:
+                continue
+            seen_aug.add(req[0])
+            links.append({"augment": req[0],
+                          "shift": ("出装→" + "、".join(rec[:3]))[:24],
+                          "reason": (str(p.get("name") or "") + "核心")[:28]})
+            if len(links) >= 5:
+                break
+    ranked = list(top) + [n for n in kb.augment_tags if n not in top]
     for name in ranked:
+        if name in seen_aug:
+            continue
         info = kb.augment_tag_info(name) or {}
         shift = str(info.get("opening_shift") or "").strip()
         if not (shift and kb.valid_augment(name) and kb.valid_item(shift)):
             continue
+        seen_aug.add(name)
         links.append({"augment": name,
                       "shift": f"出门装→{shift}"[:24],
                       "reason": str(info.get("opening_shift_reason") or "")[:28]})
@@ -545,6 +758,10 @@ def generate(kb, rules, client, hero: str, ally: list, enemy: list,
         strat_block = _fmt_strategies(sts, notes)
     except (AttributeError, TypeError, ValueError):
         strat_block = ""
+    # 海斗为主英雄的出装事实（海斗为主案 20261207）：循环外取一次，两轮
+    # 重试共享同一份事实（与降级路径 rule_context 的 _haidou_facts_of
+    # 同源同参）；非海斗英雄为 None，user prompt 与接入前逐字节一致。
+    hd_facts = _haidou_facts_of(kb, hero)
     for attempt in range(2):  # 失败重试 1 次
         try:
             # prompt 组装（_fmt_* 读 KB 数据）同在 try 内：知识库数据形状
@@ -573,21 +790,32 @@ def generate(kb, rules, client, hero: str, ally: list, enemy: list,
             cand_title += "）"
             blocks = [
                 head,
-                f"《OP.GG 数据》\n{_fmt_builds(kb, hero)}",
+                # 出装事实块按来源切换（海斗为主案 20261207）：海斗为主
+                # 用《海斗出装事实》，其余保持《OP.GG 数据》原文。
+                (f"《海斗出装事实》\n{_fmt_haidou(kb, hero)}" if hd_facts
+                 else f"《OP.GG 数据》\n{_fmt_builds(kb, hero)}"),
                 cand_title + "\n" + aug_body,
             ]
             # 《套路参考》块（铁律 6 约束其用法）：空串时不入 blocks——
             # 无缓存用户 prompt 与接入前逐字节一致，不追加任何字节。
             if strat_block:
                 blocks.append(strat_block)
-            blocks.append(f"数据版本：{data_version or kb.dd_version}")
+            if hd_facts:
+                blocks.append(f"数据版本：海斗 {hd_facts.get('patch') or ''}"
+                              f"（数据日期 {hd_facts.get('fetched_at') or ''}）")
+            else:
+                blocks.append(f"数据版本：{data_version or kb.dd_version}")
             blocks.append("请输出 ChampionContext JSON。")
             user = "\n\n".join(blocks)
             if attempt and last_err is not None:
                 user += (f"\n\n注意：上一次输出未通过校验（{last_err}）。"
                          "请严格按 schema 输出，名字必须逐字取自名单。")
-            text, meta = client.chat(SYSTEM_PROMPT, user, max_tokens=2000,
-                             purpose="ctx")
+            # 铁律 7（出装↔海克斯联动）仅海斗为主英雄拼接——OP.GG 英雄的
+            # system prompt 不含铁律 7（与接入前的差异仅铁律 1/2/6 措辞）。
+            system = (SYSTEM_PROMPT + "\n" + HAIDOU_LINK_RULE
+                      if hd_facts else SYSTEM_PROMPT)
+            text, meta = client.chat(system, user, max_tokens=2000,
+                                     purpose="ctx")
             data = validate_and_clean(parse_json(text), kb, hero)
             return ChampionContext(data, hero, source="ai", meta=meta, kb=kb)
         except (LLMError, AttributeError, TypeError) as e:

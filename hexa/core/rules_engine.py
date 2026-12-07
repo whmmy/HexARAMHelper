@@ -442,7 +442,20 @@ class RulesEngine:
             return 1.5
         return 0.0
 
-    # ── 3a. 出门装候选池（OP.GG starter_items + 海克斯联动，手工池兜底） ──
+    # ── 3a. 出门装候选池（版本高频 starter（海斗 / OP.GG）+ 海克斯联动，手工池兜底） ──
+
+    def _build_source_label(self, hero: str) -> str:
+        """出装事实来源展示名（海斗为主案 20261207）："海斗" / "OP.GG"。
+
+        防御式：kb 无该方法（测试代理/替身）或查询异常按 "OP.GG"——
+        OP.GG 英雄产出的理由文案与接入前逐字节相同，只改标注不改打分。"""
+        getter = getattr(self.kb, "build_source_label", None)
+        if getter is None:
+            return "OP.GG"
+        try:
+            return str(getter(hero) or "OP.GG")
+        except (AttributeError, TypeError, ValueError):
+            return "OP.GG"
 
     OPENING_POOL = {
         "ap":  [("多兰之戒", "标准 AP 出门：法强+生命+回蓝"),
@@ -462,11 +475,12 @@ class RulesEngine:
     def opening_candidates(self, my_hero: str, first_augment: str = None,
                            threat: ThreatProfile = None,
                            game_map: str = "") -> list:
-        """出门装三选（P1：OP.GG 高频 starter 组合优先 + 海克斯联动置顶）。
+        """出门装三选（P1：版本高频 starter 组合优先（海斗 / OP.GG）+ 海克斯联动置顶）。
 
         P2 由 ChampionContext.opening_items 接管；本函数为规则版/离线兜底。
         game_map: "11"=峡谷 / "12"=大乱斗，候选须在当前地图可买。
         """
+        label = self._build_source_label(my_hero)
         cands = []
         # 1. 海克斯联动置顶（计划验收场景：心之刚 → 巨人腰带）
         if first_augment:
@@ -474,13 +488,13 @@ class RulesEngine:
             if shift:
                 cands.append(Candidate(
                     shift[0], f"已选【{first_augment}】：{shift[1]}"))
-        # 2. OP.GG 高频出门组合（各组合取首件，价格按总价标注）
+        # 2. 版本高频出门组合（海斗 / OP.GG；各组合取首件，价格按总价标注）
         for combo in self.kb.starter_combos(my_hero)[:2]:
             name = combo[0]
             if any(c.name == name for c in cands):
                 continue
             price = sum(self.kb.items.get(n, {}).get("gold", 0) for n in combo)
-            cands.append(Candidate(name, "OP.GG 高频出门组合（" + "+".join(combo) + "）",
+            cands.append(Candidate(name, f"{label} 高频出门组合（" + "+".join(combo) + "）",
                                    price=price))
         # 3. 手工池补足到 3（按英雄伤害类型 + 敌方构成微调）
         if len(cands) < 3:
@@ -496,7 +510,7 @@ class RulesEngine:
             for c in cands:
                 if "poke" in c.reason:
                     c.reason = "对面法伤多，血量装更稳"
-        # 当前地图买不到的（乱斗专属件混进峡谷 OP.GG 池等）不占三选名额
+        # 当前地图买不到的（乱斗专属件混进峡谷版本出装池等）不占三选名额
         cands = [c for c in cands
                  if self.kb.item_available(c.name, game_map)]
         for c in cands:  # 统一补价格（含手工池/联动项）
@@ -504,7 +518,7 @@ class RulesEngine:
                 c.price = self.kb.items.get(c.name, {}).get("gold", 0)
         return cands[:3]
 
-    # ── 3b. 下一件候选池（OP.GG 高频装 ∪ DD 抗性件，敌方构成加权） ──
+    # ── 3b. 下一件候选池（版本高频装（海斗 / OP.GG）∪ DD 抗性件，敌方构成加权） ──
 
     def next_item_candidates(self, my_items: list, current_path: str,
                              threat: ThreatProfile, hero: str = "",
@@ -512,18 +526,20 @@ class RulesEngine:
                              gap=None, pool=None) -> list:
         """在 current_path 内、排除已拥有、按敌方构成加权的传说件候选。
 
-        P1 候选池 = 英雄 OP.GG 高频核心装（顺序即登场率），坦克路线另开放
+        P1 候选池 = 英雄版本高频核心装（海斗 / OP.GG，顺序即登场率），坦克路线另开放
         DD 抗性件全库扫描（输出位不因敌方构成推抗性装）。分数 = 池内高频
         (3→0) + 路线匹配(2) + 敌方抗性方向(2) + 正在合成(3)。
         game_map: "11"/"12"，当前地图不可买的名字直接出局。
         gap: 己方阵容缺口（缺前排且英雄可扛 → 坦向件 +tank_lean 分）；
         显式传入优先，否则从 threat.ally_gap 取（engine 层经 threat 穿透）。
         pool: 显式候选池（AI 适配方案并集，pool_for 产出）——传入时池序即
-        模型优先级序，频率代理分与文案按它标；None 回 OP.GG 池（规则兜底
-        现状不变）。仍过 bias/已拥有/地图/杂项过滤，模型产出不做免检。
+        模型优先级序，频率代理分与文案按它标；None 回版本出装池（海斗 /
+        OP.GG，规则兜底现状不变）。仍过 bias/已拥有/地图/杂项过滤，模型
+        产出不做免检。
         """
         if gap is None and threat is not None:
             gap = getattr(threat, "ally_gap", None)
+        label = self._build_source_label(hero)
         lean = self.tank_lean(hero, gap)
         owned = set(my_items)
         # 我已有装备的升级目标（优先：正在攒的合成线）
@@ -538,9 +554,10 @@ class RulesEngine:
         ai_pool = [n for n in (pool or []) if isinstance(n, str)]
         opgg_pool = ai_pool or self.kb.core_item_pool(hero)
         opgg_rank = {name: i for i, name in enumerate(opgg_pool)}
-        rank_label = "适配方案" if ai_pool else "OP.GG 高频"
+        rank_label = "适配方案" if ai_pool else f"{label} 高频"
         # 抗性件池：仅坦克路线开放全库扫描。输出位（ad/ap）对抗敌方构成的
-        # 方式是继续出伤害装/走位，OP.GG 池自带的顺带抗性件（如中娅）足够；
+        # 方式是继续出伤害装/走位，版本出装池（海斗 / OP.GG）自带的顺带
+        # 抗性件（如中娅）足够；
         # 真机反馈 2026-09-27：AD 小丑被"对面物伤多"推护甲装，方向反了
         resist_pool = set()
         if current_path == "tank":
@@ -577,7 +594,7 @@ class RulesEngine:
             elif advice == "重伤考虑" and self.is_antiheal_item(name):
                 score += 2.0
             if name in building_into:
-                # 正在合成的线优先；OP.GG 池内目标 +3，池外 +1（数据序
+                # 正在合成的线优先；版本出装池内目标 +3，池外 +1（数据序
                 # into 目标未必是本命核心——心之钢旁路案 2026-09-28：
                 # 巨人腰带 into 的池外件不该与池内核心同权重）
                 score += 3.0 if name in opgg_rank else 1.0
@@ -630,10 +647,11 @@ class RulesEngine:
         缺省从 threat.ally_gap 取（GameSession 挂载，穿透 engine 层）。
         pool: AI 适配方案池（ChampionContext.pool_for 产出，当前路线方案
         并集）——传入时主线即池序（第一匹配方案=核心线），None 回
-        core_build_line（OP.GG 规则兜底现状不变）。
+        core_build_line（版本出装池 海斗/OP.GG，规则兜底现状不变）。
         """
         if gap is None and threat is not None:
             gap = getattr(threat, "ally_gap", None)
+        label = self._build_source_label(hero)
         if is_full_build(self.kb, my_items):
             return self.replacement_candidates(
                 my_items, 0, current_path, threat,
@@ -653,7 +671,7 @@ class RulesEngine:
             seq.append(Candidate(
                 name,
                 f"核心装（{current_path.upper()}线第{idx}件）"
-                if current_path else f"核心装（OP.GG 主线第{idx}件）",
+                if current_path else f"核心装（{label} 主线第{idx}件）",
                 price=self.kb.items.get(name, {}).get("gold", 0)))
             if len(seq) >= limit:
                 return seq
@@ -714,6 +732,7 @@ class RulesEngine:
         才开抗性池——那是"成长期不因敌情改线"，满装换装反过来正是
         为了敌情调整）。返回按 适配分 降序的 [(score, name, reason)]。
         """
+        label = self._build_source_label(hero)
         advice = threat.resist_advice() if threat else ""
         scored = {}
         # 1. 威胁短板件（替换的第一动机）：敌方 AP 多 → 魔抗件；物伤多 → 护甲
@@ -741,8 +760,8 @@ class RulesEngine:
         # 而非骑士之誓/钢铁烈阳之匣等 bias=tank 纯坦件——短板件同分
         # 3.0，兜底名字序恰好把中娅挤出局，整轮推荐全是坦辅件。用
         # item_path_bias 既有事实排序，不新增语义名单；current_path
-        # 为空退化为原行为。异向件压到 2.3（OP.GG 池 2.4~2.7 之下）：
-        # 同向短板买掉后不再刷异向坦甲，主推回落路线内 OP.GG 件。
+        # 为空退化为原行为。异向件压到 2.3（版本出装池 2.4~2.7 之下）：
+        # 同向短板买掉后不再刷异向坦甲，主推回落路线内高频件。
         # 反向同样成立：坦克魔抗优先时 振奋/自然之力(tank) 排在
         # 女妖面纱(ap) 前）
         if current_path:
@@ -754,8 +773,8 @@ class RulesEngine:
                     scored[name] = (s + 0.4, r)
                 elif fit and fit != current_path:
                     scored[name] = (s - 0.7, r)
-        # 2. OP.GG 高频/路线内传说件（换装也可以是同级更优输出件）；
-        #    分值封顶 2.7 < 短板件 3.0——替换的第一动机是补威胁短板
+        # 2. 版本高频（海斗 / OP.GG）/路线内传说件（换装也可以是同级更优
+        #    输出件）；分值封顶 2.7 < 短板件 3.0——替换的第一动机是补威胁短板
         opgg_pool = self.kb.core_item_pool(hero)
         for rank, name in enumerate(opgg_pool):
             if name in scored or name in owned_after:
@@ -769,7 +788,7 @@ class RulesEngine:
             if current_path and bias != current_path:
                 continue  # 换装不换路线（换路线是重开局级决策）
             scored[name] = (max(0.3, 2.7 - 0.3 * rank),
-                            f"OP.GG 高频（第{rank + 1}位）")
+                            f"{label} 高频（第{rank + 1}位）")
         return sorted(((s, n, r) for n, (s, r) in scored.items()), reverse=True)
 
     def replacement_candidates(self, my_items: list, gold: float,
@@ -936,7 +955,7 @@ class RulesEngine:
         目标不能是已拥有的装备（真机 2026-09-27：心之钢已买出、身上是
         第二件巨人腰带，按 into 数据序把心之钢又顶回第①位）。prefer 给
         当前推荐序列时优先从中选（腰带往正在攒的坦克核心件合），否则
-        兜底按"OP.GG 池内目标优先（高频序）→ 敌方抗性方向 → 原数据序"排
+        兜底按"版本出装池（海斗/OP.GG）内目标优先（高频序）→ 敌方抗性方向 → 原数据序"排
         （hero 形参供池查询；心之钢旁路案 2026-09-28：数据序把池外千变者
         贾修顶到池内核心件前；二番案 2026-09-29：主线换新后双目标均池外，
         into 数据序仍让纯生命的心之钢压过千变者贾修——补抗性方向层，

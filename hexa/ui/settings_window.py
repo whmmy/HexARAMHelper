@@ -533,6 +533,11 @@ class SettingsWindow(tk.Toplevel):
         prior 不同——**未配置不黄标**（可选数据源，没抓过不算事故），在场
         且 >7 天才计入黄标；日期/release 能读则读（index.json 的
         fetched_at/release 字段，读坏退 mtime 日期）。
+        海斗出装（海斗为主案 20261207）纳入同款可选源口径：状态读 kb
+        启动装载属性（防御式 getattr，与知识库同源）；黄标年龄取本地抓取
+        日期（站点数据日期只展示不报警，T4 CR 第 1 轮），解析失败退
+        index.json mtime（复用 _fresh）；未缓存不黄标，在场且 >7 天才
+        计入。OP.GG builds 行保留——它现在是兜底源的版本。
         """
         kb = self.kb
         import datetime
@@ -573,8 +578,42 @@ class SettingsWindow(tk.Toplevel):
             rel_txt = f"release {strat_release} · " if strat_release else ""
             strat_txt = f"{rel_txt}抓取 {strat_fetched or '未知'}{age_txt}{mark}"
 
+        # 海斗出装：kb 属性防御式读。黄标口径＝本地最近一次全量抓取日期
+        # （T4 CR 第 1 轮：站点数据日期是站方更新节奏，只展示不报警；
+        # 超 7 天没抓到才说明刷新一直失败/没网）；抓取日期缺失/解析失败
+        # 退 index.json mtime 年龄（复用 _fresh）
+        hd_version = str(getattr(kb, "haidou_version", "") or "")
+        hd_data_date = str(getattr(kb, "haidou_data_date", "") or "")
+        hd_fetched = str(getattr(kb, "haidou_fetched_at", "") or "")
+        hd_counts = getattr(kb, "haidou_counts", None) or {}
+        hd_fetch_age = None
+        if hd_fetched:
+            try:
+                hd_fetch_age = (datetime.date.today()
+                                - datetime.date.fromisoformat(
+                                    hd_fetched[:10])).days
+            except ValueError:
+                hd_fetch_age = None
+        if hd_fetch_age is None:
+            hd_fetch_age = _fresh("cache/haidou/index.json")[1]
+        if hd_version or hd_fetched:
+            hd_mark = ""
+            if hd_fetch_age is not None and hd_fetch_age > 7:
+                hd_mark = "，缓存超 7 天建议重抓"
+            hd_txt = (f"海斗出装: {hd_version or '-'}"
+                      f"（数据日期 {hd_data_date or '未知'}，"
+                      f"抓取 {hd_fetched or '未知'}，"
+                      f"主源 {hd_counts.get('primary', 0)} / "
+                      f"回退 OP.GG {hd_counts.get('fallback', 0)}）{hd_mark}")
+        else:
+            hd_txt = ("海斗出装: 未缓存（scripts/fetch_haidou.py 抓取后启用，"
+                      "未缓存时出装走 OP.GG）")
+
         stale = any(a is None or a > 7 for a in (builds_age, prior_age))
         if strat_age is not None and strat_age > 7:
+            stale = True
+        if ((hd_version or hd_fetched) and hd_fetch_age is not None
+                and hd_fetch_age > 7):
             stale = True
         color = Palette["warning"] if stale else Palette["text_dim"]
         prior_txt = ("未知" if prior_date is None
@@ -585,5 +624,6 @@ class SettingsWindow(tk.Toplevel):
             f"英雄先验: {len(kb.hero_augments)} 名 / {len(kb.augment_names)} 海克斯"
             f"（抓取 {prior_txt}）   语义标签: {len(kb.augment_tags)}"
             f"   装备: {len(kb.items)}\n"
-            f"套路缓存: {strat_txt}"),
+            f"套路缓存: {strat_txt}\n"
+            f"{hd_txt}"),
             fg=color)

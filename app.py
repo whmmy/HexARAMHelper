@@ -20,11 +20,11 @@ import tkinter as tk
 
 
 # ── 启动延迟自动数据刷新（P3 杂项①） ─────────────────────────────
-AUTO_REFRESH_DELAY_S = 60.0   # 启动后延迟抓取 OP.GG 的秒数（避开启动瞬间的网络/CPU 抢占）
+AUTO_REFRESH_DELAY_S = 60.0   # 启动后延迟抓取海斗出装 + OP.GG 的秒数（避开启动瞬间的网络/CPU 抢占）
 
 
 class DelayedAutoRefresh:
-    """延迟触发、可取消的一次性任务（启动 60s 后自动抓 OP.GG 用）。
+    """延迟触发、可取消的一次性任务（启动 60s 后自动抓海斗出装 + OP.GG 用）。
 
     用 threading.Timer 而非 root.after：不依赖 Tk 对象——应用退出路径
     （mainloop 退出后的 finally / 托盘退出）与手动按钮入口都能直接
@@ -673,8 +673,8 @@ def main():
 
     def _run_data_refresh(on_done=None):
         """刷新任务体（手动按钮与启动延迟自动抓取共用，同源同参）：后台
-        线程顺序跑 OP.GG 重抓 + 知识派生重生成，输出逐行 print 进日志
-        面板。脚本产物落 data/，知识库启动时一次性加载——完成后提示
+        线程顺序跑海斗出装 + OP.GG 重抓 + 知识派生重生成，输出逐行 print
+        进日志面板。脚本产物落 data/，知识库启动时一次性加载——完成后提示
         重启生效（不做运行时热替换 kb，防锁内状态半新半旧）；仅套路
         只读缓存例外，线程结束即 clear_cache 换血（懒加载层，无需重启）。
         打包版无 scripts/ 目录，直接提示不支持。on_done 为空即自动路径
@@ -692,7 +692,12 @@ def main():
         # 从 hero_augments.csv 派生唯一名白名单，必须保持在其后执行。
         # 套路接入案 20261130：fetch_strategies（套路数据源）也排在
         # gen_champ_profile 之前——后者会把套路源里启用的海克斯并入白名单
-        jobs = [["fetch_opgg_builds.py", "--all"],
+        # 首位 fetch_haidou.py＝海斗出装事实（海斗为主案 20261207）：产物
+        # data/cache/haidou/，知识库启动时一次性加载、重启生效；失败不破坏
+        # 旧缓存（脚本自己保底），非零退出码走下方既有 [WARN] … 退出码 路径。
+        # 不参与白名单派生，故放最前；其余四项相对次序不动。
+        jobs = [["fetch_haidou.py"],
+                ["fetch_opgg_builds.py", "--all"],
                 ["fetch_hero_augments.py"],
                 ["fetch_strategies.py"],
                 ["gen_champ_profile.py"]]
@@ -745,7 +750,7 @@ def main():
             if on_done:
                 ui(on_done)   # DataRefresh 线程内直调会跨线程摸 Tk 控件（Tkinter 非线程安全）
 
-        ui(lambda: print("[DATA] 开始刷新（OP.GG 全量抓取需几分钟，可继续游戏）"))
+        ui(lambda: print("[DATA] 开始刷新（海斗 + OP.GG 出装数据抓取需几分钟，可继续游戏）"))
         threading.Thread(target=run, daemon=True, name="DataRefresh").start()
 
     def _start_data_refresh(on_done):
@@ -758,7 +763,7 @@ def main():
         """启动延迟自动抓取到点：走与手动按钮同一个任务体（同源同参），
         无按钮回调。"""
         print(f"[DATA] 启动已 {AUTO_REFRESH_DELAY_S:.0f}s，自动刷新开始"
-              "（OP.GG 全量抓取在后台跑，可继续游戏）")
+              "（海斗 + OP.GG 出装数据抓取在后台跑，可继续游戏）")
         _run_data_refresh(None)
 
     auto_refresh = DelayedAutoRefresh(AUTO_REFRESH_DELAY_S)
@@ -868,7 +873,17 @@ def main():
 
     # 启动服务
     print(f"[OK] HexARAMHelper 启动（决策引擎: {engine.mode}）")
-    print(f"[OK] 数据版本: {kb.dd_version} | builds: {kb.builds_patch or '-'} | "
+    # 海斗出装缓存段（海斗为主案 20261207）：版本/计数直出 kb 启动装载
+    # 结果；无缓存提示出装仍走 OP.GG（可用口径与 UI 相同：版本或抓取日期
+    # 任一非空）
+    _haidou_seg = (
+        f" | 海斗出装: {kb.haidou_version}"
+        f"（主源 {kb.haidou_counts.get('primary', 0)} / "
+        f"回退 OP.GG {kb.haidou_counts.get('fallback', 0)}）"
+        if (kb.haidou_version or kb.haidou_fetched_at)
+        else " | 海斗出装: 未缓存（出装走 OP.GG）")
+    print(f"[OK] 数据版本: {kb.dd_version} | builds: {kb.builds_patch or '-'}"
+          f"{_haidou_seg} | "
           f"AI: {'开' if settings.get('ai','enabled') else '关（规则模式）'}")
     live.start()
     phase.start()
@@ -876,8 +891,8 @@ def main():
     detector.start()
     ledger.start()
     phase_watch()
-    # 启动延迟自动抓取（P3 杂项①）：启动满 60s 才后台抓 OP.GG，避开
-    # 启动瞬间的网络/CPU 抢占；挂起中的抓取在退出路径 finally 与手动
+    # 启动延迟自动抓取（P3 杂项①）：启动满 60s 才后台抓海斗出装 + OP.GG，
+    # 避开启动瞬间的网络/CPU 抢占；挂起中的抓取在退出路径 finally 与手动
     # 按钮入口都会被取消，手动按钮行为不变
     auto_refresh.schedule(_auto_refresh_fire)
     root.deiconify()
